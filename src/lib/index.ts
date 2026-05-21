@@ -34,7 +34,8 @@ export {
 	IDBConstraintError,
 	IDBVersionError,
 	IDBAbortError,
-	IDBTimeoutError
+	IDBTimeoutError,
+	IDBDataCloneError
 } from './core/errors.js';
 
 // ─── Utilities ────────────────────────────────────────────────

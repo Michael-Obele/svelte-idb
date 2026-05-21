@@ -402,6 +402,19 @@ const allPosts = await db.posts.getAll();`
 				text: 'Every store in a svelte-idb database implements the IStore<T> interface, providing a complete set of CRUD operations. All operations return Promises and are fully type-safe.'
 			},
 			{
+				heading: 'Caveat: Saving Reactive State',
+				text: 'IndexedDB relies on the structured clone algorithm. Svelte 5 reactive proxies cannot be cloned directly and will throw an IDBDataCloneError. Always snapshot your reactive state before saving it to the database.',
+				code: {
+					title: 'snapshot.ts',
+					language: 'typescript',
+					code: `import { snapshot } from 'svelte/reactivity';
+
+// If 'user' is a reactive $state object:
+const plainUser = snapshot(user);
+await db.users.put(plainUser);`
+				}
+			},
+			{
 				heading: 'add(value)',
 				text: 'Insert a new record. Throws IDBConstraintError if the key already exists.',
 				code: {
@@ -964,7 +977,13 @@ function createUser(data: WithoutId<User>) {
 						type: 'extends IDBError',
 						description: 'Transaction was aborted'
 					},
-					{ name: 'IDBTimeoutError', type: 'extends IDBError', description: 'Operation timed out' }
+					{ name: 'IDBTimeoutError', type: 'extends IDBError', description: 'Operation timed out' },
+					{
+						name: 'IDBDataCloneError',
+						type: 'extends IDBError',
+						description:
+							'Value could not be cloned (e.g. passing Svelte reactive proxies without $state.snapshot())'
+					}
 				]
 			},
 			{
@@ -974,7 +993,8 @@ function createUser(data: WithoutId<User>) {
 					language: 'typescript',
 					code: `import {
   IDBConstraintError,
-  IDBNotFoundError
+  IDBNotFoundError,
+  IDBDataCloneError
 } from 'svelte-idb';
 
 try {
@@ -985,6 +1005,8 @@ try {
     console.error('Duplicate key:', error.key);
   } else if (error instanceof IDBNotFoundError) {
     console.error('Store missing:', error.storeName);
+  } else if (error instanceof IDBDataCloneError) {
+    console.error('Data could not be cloned:', error.message);
   } else {
     console.error('Unknown error:', error);
   }

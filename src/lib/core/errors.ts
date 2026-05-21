@@ -65,6 +65,17 @@ export class IDBTimeoutError extends IDBError {
 	}
 }
 
+/** Thrown when a value cannot be cloned for storage (e.g., Svelte proxies). */
+export class IDBDataCloneError extends IDBError {
+	constructor(message: string, cause?: DOMException) {
+		super(
+			`${message} (If you are passing Svelte reactive state, use $state.snapshot() before saving)`,
+			cause
+		);
+		this.name = 'IDBDataCloneError';
+	}
+}
+
 /**
  * Wraps a DOMException from IndexedDB into the appropriate typed error.
  */
@@ -87,6 +98,8 @@ export function wrapIDBError(error: unknown, context?: string): IDBError {
 				return new IDBAbortError(prefix + message, domEx);
 			case 'TimeoutError':
 				return new IDBTimeoutError(prefix + message, domEx);
+			case 'DataCloneError':
+				return new IDBDataCloneError(prefix + message, domEx);
 		}
 	}
 
