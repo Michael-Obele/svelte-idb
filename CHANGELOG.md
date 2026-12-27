@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.7](https://github.com/Michael-Obele/svelte-idb/compare/svelte-idb-v0.1.6...svelte-idb-v0.1.7) (2026-12-27)
+
+
+### Features
+
+* complete Dexie parity for local storage ([98d7039](https://github.com/Michael-Obele/svelte-idb/commit/98d7039cf1df2f1f04e2c3d6f51d634940e1b5a4))
+
 ## [0.1.6](https://github.com/Michael-Obele/svelte-idb/compare/svelte-idb-v0.1.5...svelte-idb-v0.1.6) (2026-05-21)
 
 
