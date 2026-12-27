@@ -36,7 +36,7 @@
 - **🎈 Tiny & Zero-Dependency:** Less than 2KB minzipped. No external libraries, just pure modern browser APIs.
 - **🏷️ First-Class TypeScript:** Define your schema once and enjoy type-safe queries, stores, and autocomplete everywhere.
 - **🔄 Automatic Live Queries:** Mutations (`add`, `put`, `delete`, `clear`, and bulk ops) automatically trigger microtask-batched reactivity for optimal performance.
-- **🗂️ Indexed Query Builder:** Query secondary indexes with `where(index).equals(value)`, range operators, `limit()`, and `offset()`.
+- **🗂️ Indexed Query Builder:** Query secondary indexes with `where(index).equals(value)`, range operators, `anyOf()`, `or()`, `filter()`, `distinct()`, `orderBy()`, `limit()`, and `offset()`.
 - **📡 Reactive Indexed Queries:** Use `liveWhere(index)` for index filters that update your UI as data changes.
 - **🔒 Transactions:** Multi-store atomic operations with automatic rollback on errors.
 - **📦 Bulk Operations:** `addMany`, `putMany`, and `deleteMany` run in one all-or-nothing transaction and return keys in input order.
@@ -203,6 +203,12 @@ Works on core stores and reactive stores. Every chain method returns a new build
 | **`aboveOrEqual(value)`**                   | Matches records greater than or equal to the value.     |
 | **`below(value)`**                          | Matches records strictly less than the value.           |
 | **`belowOrEqual(value)`**                   | Matches records less than or equal to the value.        |
+| **`anyOf(values)`**                         | Matches any of the given index values.                  |
+| **`or(other)`**                             | Unions another builder on the same index.               |
+| **`filter(predicate)`**                     | Keeps records the in-memory predicate accepts.          |
+| **`distinct()`**                            | Drops records whose index key was already seen.         |
+| **`orderBy(keyPath)`**                      | Sorts results by a record property in memory.           |
+| **`reverse()`**                             | Reverses the final result order.                        |
 | **`limit(n)`**                              | Limits records returned by `toArray()`.                 |
 | **`offset(n)`**                             | Skips `n` matching records.                             |
 | **`toArray()`**                             | Returns matching records in index order.                |

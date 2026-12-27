@@ -324,6 +324,13 @@ const allPosts = await db.posts.getAll();`
 						default: 'false'
 					},
 					{
+						name: 'globalHooks',
+						type: 'StoreHooks<Record<string, unknown>>',
+						description:
+							'Hooks applied to every store. A per-store hook of the same name replaces the global one',
+						required: false
+					},
+					{
 						name: 'crossTab',
 						type: 'boolean',
 						description: 'Broadcast change notifications to other same-origin tabs',
@@ -358,7 +365,15 @@ const allPosts = await db.posts.getAll();`
 					{
 						name: 'hooks',
 						type: 'StoreHooks<Record<string, unknown>>',
-						description: 'Synchronous before and after hooks for store mutations',
+						description:
+							'Before and after hooks for store mutations. Sync or async; see Store hooks',
+						required: false
+					},
+					{
+						name: 'entityClass',
+						type: 'abstract new (...args: any[]) => object',
+						description:
+							'Class whose prototype reads are revived into. Instances are created without calling the constructor',
 						required: false
 					}
 				]
@@ -412,9 +427,22 @@ const allPosts = await db.posts.getAll();`
 					{
 						name: 'import(data, options?)',
 						type: 'Promise<void>',
-						description: 'Import records per store, merging or replacing existing rows'
+						description:
+							'Import all payload stores in one atomic transaction, merging or replacing existing rows'
 					}
 				]
+			},
+			{
+				heading: 'Raw handle and closing',
+				text: 'getRawDB() exposes the native IDBDatabase for escape hatches like storage estimates. close() shuts the connection and stops cross-tab messages. On the server, getRawDB() rejects instead of hanging.',
+				code: {
+					title: 'raw-db.ts',
+					language: 'typescript',
+					code: `const raw = await db.getRawDB();
+const estimate = await raw.storage?.estimate();
+
+await db.close();`
+				}
 			}
 		]
 	},
@@ -573,7 +601,7 @@ console.log(\`\${total} users in database\`);`
 			},
 			{
 				heading: 'Store hooks',
-				text: 'Add a hooks object to a store config to run synchronous code around mutations. A beforeAdd or beforePut hook that returns a value replaces the record that gets stored. Returning nothing keeps the input value. A throwing before hook prevents the write. Hooks must be synchronous so IndexedDB transactions do not auto-commit while waiting.',
+				text: 'Add a hooks object to a store config, or one globalHooks object on the database config that applies to every store. A per-store hook replaces the global hook of the same name. Hooks may be async: a beforeAdd or beforePut hook that returns a value replaces the record that gets stored, and returning nothing keeps the input. A throwing before hook prevents the write. Inside a transaction, keep hook awaits on IndexedDB work only, because a non-IndexedDB await lets the transaction auto-commit early.',
 				code: {
 					title: 'hooks.ts',
 					language: 'typescript',
@@ -634,6 +662,36 @@ console.log(\`\${total} users in database\`);`
 				note: 'In bulk calls and inside transaction(), after hooks are deferred until the transaction commits, so a rollback never reports success and an aborted batch drops its deferred hooks. For a single unbound write, a throwing after hook aborts that write.'
 			},
 			{
+				heading: 'Async and global hooks',
+				text: 'Hooks may return promises. globalHooks on the database config apply to every store; a per-store hook with the same name replaces the global one for that store. Awaited before hooks run before the write is queued. Inside a transaction, keep hook awaits on IndexedDB work only.',
+				code: {
+					title: 'global-hooks.ts',
+					language: 'typescript',
+					code: `const db = createDB({
+  name: 'my-app',
+  version: 1,
+  globalHooks: {
+    async beforeAdd(record) {
+      return { ...record, updatedAt: Date.now() };
+    }
+  },
+  stores: {
+    users: {
+      keyPath: 'id',
+      autoIncrement: true,
+      hooks: {
+        // Replaces the global beforeAdd for this store only
+        async beforeAdd(user) {
+          const email = await normalizeEmail(user.email);
+          return { ...user, email };
+        }
+      }
+    }
+  }
+});`
+				}
+			},
+			{
 				heading: 'API Reference',
 				apiTable: [
 					{
@@ -689,7 +747,8 @@ console.log(\`\${total} users in database\`);`
 	{
 		slug: 'query-builder',
 		title: 'Query Builder',
-		description: 'Fluent index filtering with equals, ranges, limit, and offset.',
+		description:
+			'Fluent index filtering with equals, ranges, anyOf, or, filter, distinct, orderBy, limit, and offset.',
 		category: 'Core API',
 		order: 12,
 		sections: [
@@ -712,6 +771,18 @@ const totalAdults = await db.users.where('byAge').between(18, 64).count();
 const page = await db.users
   .where('byAge')
   .aboveOrEqual(18)
+  .offset(10)
+  .limit(5)
+  .toArray();
+
+// Compound pipeline: union, in-memory filter, dedupe, sort, then page
+const results = await db.users
+  .where('byAge')
+  .aboveOrEqual(18)
+  .or(db.users.where('byAge').equals(17))
+  .filter((u) => u.active)
+  .distinct()
+  .orderBy('name')
   .offset(10)
   .limit(5)
   .toArray();`
@@ -751,6 +822,36 @@ const page = await db.users
 						description: 'Match values less than or equal to the given value'
 					},
 					{
+						name: 'anyOf(values)',
+						type: 'IQueryBuilder<T>',
+						description: 'Match any of the given index values. Replaces the main range'
+					},
+					{
+						name: 'or(otherBuilder)',
+						type: 'IQueryBuilder<T>',
+						description: 'Union this range with another builder on the same store and index'
+					},
+					{
+						name: 'filter(predicate)',
+						type: 'IQueryBuilder<T>',
+						description: 'Keep records where the synchronous predicate returns true. Runs in memory'
+					},
+					{
+						name: 'distinct()',
+						type: 'IQueryBuilder<T>',
+						description: 'Drop records whose index key was already seen. First match wins'
+					},
+					{
+						name: 'orderBy(keyPath)',
+						type: 'IQueryBuilder<T>',
+						description: 'Sort results by a record property in memory, after filtering'
+					},
+					{
+						name: 'reverse()',
+						type: 'IQueryBuilder<T>',
+						description: 'Reverse the final result order'
+					},
+					{
 						name: 'limit(n)',
 						type: 'IQueryBuilder<T>',
 						description:
@@ -780,9 +881,22 @@ const page = await db.users
 				]
 			},
 			{
+				heading: 'Set operations and ordering',
+				text: 'anyOf() matches several exact index values at once and replaces the main range. reverse() flips the final order. Both compose with filter(), distinct(), orderBy(), limit(), and offset() in one chain.',
+				code: {
+					title: 'set-ops.ts',
+					language: 'typescript',
+					code: `// Any of several exact values
+const some = await db.users.where('byEmail').anyOf(['a@x.dev', 'b@x.dev']).toArray();
+
+// Newest first: reverse the index order
+const newest = await db.todos.where('byCreatedAt').above(0).reverse().limit(10).toArray();`
+				}
+			},
+			{
 				heading: 'Notes',
 				text: 'QueryBuilder works on both core stores and reactive stores, since createReactiveDB() forwards the same query API through ReactiveStore. Every chain method returns a new builder and leaves the original untouched.',
-				note: 'Use getAllFromIndex() when you only need a single one-shot index lookup. Use where() when you need reusable filters, range operators, limit, or offset. For reactive indexed reads, use liveWhere() instead.'
+				note: 'Use getAllFromIndex() when you only need a single one-shot index lookup. Use where() when you need reusable filters, range operators, limit, or offset. filter(), distinct(), and orderBy() run in memory over the fetched matches, so index ranges stay the fast path. For reactive indexed reads, use liveWhere() instead.'
 			}
 		]
 	},
@@ -795,12 +909,16 @@ const page = await db.users
 		sections: [
 			{
 				heading: 'Usage',
-				text: 'db.transaction() opens one IndexedDB transaction across the store names you list. The callback receives tx-scoped stores keyed by name, and the promise resolves with the callback result after the transaction commits.',
+				text: 'db.transaction() opens one IndexedDB transaction across the store names you list, or across every store in your schema when you pass only a callback: db.transaction(mode, callback). The callback receives tx-scoped stores keyed by name, and the promise resolves with the callback result after the transaction commits.',
 				code: {
 					title: 'transactions.ts',
 					language: 'typescript',
 					code: `await db.transaction('readwrite', ['users', 'posts'], async (tx) => {
   const user = await tx.users.get(1);
+  await tx.posts.add({ userId: 1, title: 'New Post' });
+
+// Every store in the schema, no list needed
+await db.transaction('readwrite', async (tx) => {
   await tx.posts.add({ userId: 1, title: 'New Post' });
 });`
 				}
@@ -832,7 +950,7 @@ const page = await db.users
 						name: 'transaction(mode, storeNames, callback)',
 						type: 'Promise<R>',
 						description:
-							'mode is an IDBTransactionMode, storeNames is one name or an array of names'
+							'mode is an IDBTransactionMode; storeNames is one name, an array of names, or omitted (second argument is the callback) to cover every store'
 					},
 					{
 						name: 'callback(tx)',
@@ -1074,7 +1192,7 @@ const page = await db.users
 		sections: [
 			{
 				heading: 'liveWhere(indexName)',
-				text: 'liveWhere() returns an immutable ILiveQueryBuilder<T> that mirrors the core query builder. Chain equals, between, above, aboveOrEqual, below, belowOrEqual, limit, and offset, then call toArray(), first(), or count() to get an ILiveQuery that re-runs when the store changes.',
+				text: 'liveWhere() returns an immutable ILiveQueryBuilder<T> that mirrors the core query builder, including anyOf(), or(), filter(), distinct(), orderBy(), and reverse(). Chain index and pipeline operators, then call toArray(), first(), or count() to get an ILiveQuery that re-runs when the store changes.',
 				code: {
 					title: 'live-where.svelte',
 					language: 'svelte',
@@ -1088,6 +1206,7 @@ const page = await db.users
     .toArray();
   const firstDone = db.todos.liveWhere('byDone').equals(true).first();
   const doneCount = db.todos.liveWhere('byDone').equals(true).count();
+  const flagged = db.todos.liveWhere('byDone').anyOf([true, false]).filter((t) => t.text.includes('!')).toArray();
 </script>
 
 <p>{doneCount.current} done, updated at {new Date(doneCount.lastUpdatedAt).toLocaleTimeString()}</p>
@@ -1131,6 +1250,36 @@ const page = await db.users
 						description: 'Match values less than or equal to the given value'
 					},
 					{
+						name: 'anyOf(values)',
+						type: 'ILiveQueryBuilder<T>',
+						description: 'Match any of the given index values. Replaces the main range'
+					},
+					{
+						name: 'or(otherBuilder)',
+						type: 'ILiveQueryBuilder<T>',
+						description: 'Union this range with another live builder on the same store and index'
+					},
+					{
+						name: 'filter(predicate)',
+						type: 'ILiveQueryBuilder<T>',
+						description: 'Keep records where the synchronous predicate returns true. Runs in memory'
+					},
+					{
+						name: 'distinct()',
+						type: 'ILiveQueryBuilder<T>',
+						description: 'Drop records whose index key was already seen. First match wins'
+					},
+					{
+						name: 'orderBy(keyPath)',
+						type: 'ILiveQueryBuilder<T>',
+						description: 'Sort results by a record property in memory, after filtering'
+					},
+					{
+						name: 'reverse()',
+						type: 'ILiveQueryBuilder<T>',
+						description: 'Reverse the final result order'
+					},
+					{
 						name: 'limit(n)',
 						type: 'ILiveQueryBuilder<T>',
 						description: 'Limit records returned by toArray(). Throws RangeError for invalid values'
@@ -1156,7 +1305,7 @@ const page = await db.users
 						description: 'Live count of all matching records, initial value 0'
 					}
 				],
-				note: 'count() ignores limit and offset, and first() ignores limit, matching the core query builder.'
+				note: 'count() ignores limit and offset, and first() ignores limit, matching the core query builder. filter(), distinct(), and orderBy() run in memory over the fetched matches on every re-query.'
 			},
 			{
 				heading: 'lastUpdatedAt',
@@ -1693,12 +1842,13 @@ await db.import(JSON.parse(json), { merge: false }); // replace store contents`
 					{
 						name: 'export()',
 						type: 'Promise<ExportedDatabase>',
-						description: 'Reads each schema store sequentially into plain arrays'
+						description:
+							'Reads every schema store inside one readonly transaction, so the result is a consistent snapshot'
 					},
 					{
 						name: 'import(data, options?)',
 						type: 'Promise<void>',
-						description: 'Writes each store using its own transaction'
+						description: 'Writes all payload stores inside one readwrite transaction'
 					},
 					{
 						name: 'options.merge',
@@ -1711,7 +1861,7 @@ await db.import(JSON.parse(json), { merge: false }); // replace store contents`
 			},
 			{
 				heading: 'Caveats',
-				text: 'Import is not atomic across stores. Each store uses its own transaction, so a failure can leave earlier stores imported. Unknown store names and non-array payloads are ignored. Store hooks and change notifications still fire because import uses clear() and putMany(). export() reads stores one at a time, so it is not a single cross-store snapshot while writes are in flight.',
+				text: 'Import runs as one transaction across every store present in the payload, so a failure rolls back all stores together. export() reads inside one readonly transaction, so concurrent writes cannot tear the snapshot. Unknown store names and non-array payloads are ignored. Store hooks and change notifications still fire because import uses clear() and putMany() inside the transaction.',
 				note: 'Both createDB() and createReactiveDB() expose export() and import(). Active live queries refresh after an import.'
 			}
 		]
@@ -1958,7 +2108,8 @@ const db = createReactiveDB({
 					{
 						name: 'table.where(idx).equals(v).toArray()',
 						type: 'store.where(byIdx).equals(v).toArray()',
-						description: 'Chainable index builder with equals, range operators, limit, and offset'
+						description:
+							'Chainable index builder with equals, ranges, anyOf, or, filter, distinct, orderBy, reverse, limit, and offset'
 					},
 					{
 						name: 'liveQuery(() => table.toArray())',
@@ -1969,13 +2120,14 @@ const db = createReactiveDB({
 					{
 						name: 'db.transaction("rw", tables, fn)',
 						type: 'db.transaction("readwrite", stores, callback)',
-						description: 'Explicit store list, rollback on throw or request error'
+						description:
+							'Explicit store list or every store when omitted, rollback on throw or request error'
 					},
 					{
 						name: 'table.hook("creating" / "updating" / "deleting", fn)',
 						type: 'StoreConfig.hooks',
 						description:
-							'beforeAdd, afterAdd, beforePut, afterPut, beforeDelete, afterDelete (synchronous only)'
+							'beforeAdd, afterAdd, beforePut, afterPut, beforeDelete, afterDelete (sync or async, per-store or global)'
 					}
 				]
 			},
@@ -1993,9 +2145,34 @@ const liveAdults = db.users.liveWhere('byAge').aboveOrEqual(18).toArray();`
 				}
 			},
 			{
-				heading: 'Honest gaps',
-				text: 'svelte-idb does not have orderBy, filter, anyOf, or, distinct, or compound collection pipelines. Hooks are synchronous and per-store, with no async middleware or global hooks. transaction() requires an explicit list of store names and does not detect dependencies automatically. export() reads stores sequentially without a single cross-store snapshot, and import() is not atomic across stores. There is no entity or class mapping, no Dexie Cloud sync, auth, or collaboration; the optional svelte-idb-sync package is in planning.',
-				note: 'For a SvelteKit app using local storage, CRUD, indexed reads, transactions, and live queries, svelte-idb is a direct fit. Apps built around Dexie Cloud or complex collection pipelines should stay on Dexie.'
+				heading: 'Entity mapping',
+				text: 'Set entityClass in a store config to revive reads as class instances. Instances are created with Object.create on the class prototype and filled with the stored fields, so your constructor never runs on read. Writes store plain data as usual. get(), getAll(), where() queries, and live queries all return instances.',
+				code: {
+					title: 'entity.ts',
+					language: 'typescript',
+					code: `class Todo {
+  id?: number;
+  title = '';
+  get label() {
+    return this.title.toUpperCase();
+  }
+}
+
+const db = createReactiveDB({
+  name: 'my-app',
+  version: 1,
+  stores: {
+    todos: { keyPath: 'id', autoIncrement: true, entityClass: Todo }
+  }
+});
+
+const todo = await db.todos.get(1); // Todo instance with .label`
+				}
+			},
+			{
+				heading: 'Sync and collaboration',
+				text: 'svelte-idb has no sync, auth, or collaboration story of its own, and no Dexie Cloud equivalent ships today. The optional svelte-idb-sync package is in planning and will live outside the zero-dependency core. Until it ships, syncing server state is your application code.',
+				note: 'For a SvelteKit app using local storage, CRUD, indexed reads, transactions, and live queries, svelte-idb is a direct fit. Apps that need hosted sync, auth, or collaboration today should stay on Dexie Cloud or PowerSync.'
 			}
 		]
 	}

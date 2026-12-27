@@ -129,4 +129,40 @@ describe('export and import', () => {
 		]);
 		await expect(target.posts.count()).resolves.toBe(0);
 	});
+
+	test('import is atomic across stores in both merge modes (bad second store leaves first untouched)', async () => {
+		const badUsers = [
+			{ id: 2, name: 'One', email: 'dup@example.com' },
+			{ id: 3, name: 'Two', email: 'dup@example.com' }
+		];
+
+		// merge=true: the posts write must roll back with the failing users write.
+		const mergeTarget = makeDB();
+		await mergeTarget.posts.add({ title: 'Keep', userId: 1 });
+		await expect(
+			mergeTarget.import({
+				posts: [{ title: 'New post', userId: 1 }],
+				users: badUsers
+			})
+		).rejects.toBeInstanceOf(Error);
+		await expect(mergeTarget.posts.getAll()).resolves.toMatchObject([{ title: 'Keep', userId: 1 }]);
+
+		// merge=false: posts must not be cleared/replaced either.
+		const clearTarget = makeDB();
+		await clearTarget.posts.add({ title: 'Keep', userId: 1 });
+		await expect(
+			clearTarget.import(
+				{
+					posts: [{ title: 'New post', userId: 1 }],
+					users: badUsers
+				},
+				{ merge: false }
+			)
+		).rejects.toBeInstanceOf(Error);
+		await expect(clearTarget.posts.getAll()).resolves.toMatchObject([{ title: 'Keep', userId: 1 }]);
+
+		// Empty payload is a no-op.
+		await expect(clearTarget.import({})).resolves.toBeUndefined();
+		await expect(clearTarget.import({ ghost: [{ id: 1 }] })).resolves.toBeUndefined();
+	});
 });

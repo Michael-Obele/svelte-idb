@@ -17,6 +17,7 @@ export type {
 	IStore,
 	IQueryBuilder,
 	StoreHooks,
+	EntityClass,
 	ExportedDatabase,
 	ImportOptions,
 	TransactionStores,

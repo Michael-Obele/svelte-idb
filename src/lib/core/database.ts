@@ -13,6 +13,8 @@ import type {
 	IQueryBuilder,
 	IStore,
 	ImportOptions,
+	StoreConfig,
+	StoreHooks,
 	TransactionStores
 } from './types.js';
 import { Store, TransactionScope } from './store.js';
@@ -34,6 +36,29 @@ const RESERVED_STORE_NAMES = new Set([
 	'constructor',
 	'prototype'
 ]);
+
+/** Merge global hooks under per-store hooks, per hook name (per-store wins). */
+function mergedStoreConfig(
+	storeConfig: StoreConfig,
+	globalHooks?: StoreHooks<Record<string, unknown>>
+): StoreConfig {
+	if (!globalHooks) return storeConfig;
+	const hooks: StoreHooks<Record<string, unknown>> = {};
+	const names = [
+		'beforeAdd',
+		'afterAdd',
+		'beforePut',
+		'afterPut',
+		'beforeDelete',
+		'afterDelete'
+	] as const;
+	for (const name of names) {
+		// Per-store hook of the same name overrides the global one.
+		const effective = storeConfig.hooks?.[name] ?? globalHooks[name];
+		if (effective !== undefined) hooks[name] = effective as never;
+	}
+	return { ...storeConfig, hooks };
+}
 
 function validateStoreNames(config: DatabaseConfig<DBSchema>): void {
 	for (const name of Object.keys(config.stores)) {
@@ -148,7 +173,13 @@ function createBrowserDatabase<TSchema extends DBSchema>(
 	const stores: Record<string, Store<unknown>> = {};
 
 	for (const [name, storeConfig] of Object.entries(config.stores)) {
-		stores[name] = new Store(name, dbPromise, notifier, storeConfig, debug);
+		stores[name] = new Store(
+			name,
+			dbPromise,
+			notifier,
+			mergedStoreConfig(storeConfig, config.globalHooks),
+			debug
+		);
 	}
 
 	/**
@@ -160,9 +191,31 @@ function createBrowserDatabase<TSchema extends DBSchema>(
 		mode: IDBTransactionMode,
 		storeNames: K | K[],
 		callback: (tx: TransactionStores<TSchema, K>) => R | Promise<R>
+	): Promise<R>;
+	async function transaction<R>(
+		mode: IDBTransactionMode,
+		callback: (tx: TransactionStores<TSchema, Extract<keyof TSchema, string>>) => R | Promise<R>
+	): Promise<R>;
+	async function transaction<R>(
+		mode: IDBTransactionMode,
+		storeNamesOrCallback:
+			| Extract<keyof TSchema, string>
+			| Array<Extract<keyof TSchema, string>>
+			| ((tx: TransactionStores<TSchema, Extract<keyof TSchema, string>>) => R | Promise<R>),
+		callback?: (tx: TransactionStores<TSchema, Extract<keyof TSchema, string>>) => R | Promise<R>
 	): Promise<R> {
 		try {
-			const names = (typeof storeNames === 'string' ? [storeNames] : storeNames) as string[];
+			const callbackForm = typeof storeNamesOrCallback === 'function';
+			const names = (
+				callbackForm
+					? Object.keys(config.stores)
+					: typeof storeNamesOrCallback === 'string'
+						? [storeNamesOrCallback]
+						: (storeNamesOrCallback as string[])
+			) as string[];
+			const runCallback = (callbackForm ? storeNamesOrCallback : callback) as (
+				tx: TransactionStores<TSchema, Extract<keyof TSchema, string>>
+			) => R | Promise<R>;
 			if (names.length === 0) {
 				throw new IDBError('[svelte-idb] transaction requires at least one store name.');
 			}
@@ -183,11 +236,14 @@ function createBrowserDatabase<TSchema extends DBSchema>(
 
 			const scope = new TransactionScope(tx);
 			let touchedStores: string[] = [];
+			let pendingHooks: Promise<unknown>[] = [];
 			let txCompleted = false;
 			const completion = new Promise<void>((resolve, reject) => {
 				tx.oncomplete = () => {
 					txCompleted = true;
-					touchedStores = scope.commit();
+					const committed = scope.commit();
+					touchedStores = committed.stores;
+					pendingHooks = committed.pending;
 					resolve();
 				};
 				tx.onerror = () => reject(tx.error);
@@ -203,7 +259,10 @@ function createBrowserDatabase<TSchema extends DBSchema>(
 					name,
 					dbPromise,
 					notifier,
-					config.stores[name as Extract<keyof TSchema, string>],
+					mergedStoreConfig(
+						config.stores[name as Extract<keyof TSchema, string>],
+						config.globalHooks
+					),
 					debug,
 					scope
 				);
@@ -211,10 +270,18 @@ function createBrowserDatabase<TSchema extends DBSchema>(
 
 			let result: R;
 			try {
-				result = await callback(txStores as unknown as TransactionStores<TSchema, K>);
+				result = await runCallback(
+					txStores as unknown as TransactionStores<TSchema, Extract<keyof TSchema, string>>
+				);
 			} catch (error) {
 				if (txCompleted) {
 					// Writes already persisted; still fire commit notifications.
+					const settled = await Promise.allSettled(pendingHooks);
+					for (const outcome of settled) {
+						if (outcome.status === 'rejected') {
+							console.error('[svelte-idb] transaction after* hook failed', outcome.reason);
+						}
+					}
 					for (const name of touchedStores) {
 						notifier.notify(name, { type: 'batch' });
 					}
@@ -233,6 +300,14 @@ function createBrowserDatabase<TSchema extends DBSchema>(
 
 			await completion;
 
+			// Await deferred async after* hooks before resolving/notifying.
+			const settledHooks = await Promise.allSettled(pendingHooks);
+			for (const outcome of settledHooks) {
+				if (outcome.status === 'rejected') {
+					console.error('[svelte-idb] transaction after* hook failed', outcome.reason);
+				}
+			}
+
 			for (const name of touchedStores) {
 				notifier.notify(name, { type: 'batch' });
 			}
@@ -244,49 +319,56 @@ function createBrowserDatabase<TSchema extends DBSchema>(
 
 	async function exportData(): Promise<ExportedDatabase> {
 		try {
-			const result: ExportedDatabase = {};
-			for (const name of Object.keys(config.stores)) {
-				result[name] = await stores[name].getAll();
-			}
-			return result;
+			const names = Object.keys(config.stores);
+			if (names.length === 0) return {};
+			// One readonly transaction over all schema stores = consistent snapshot.
+			return await transaction('readonly', async (txStores) => {
+				const result: ExportedDatabase = {};
+				const txRecord = txStores as unknown as Record<string, IStore<Record<string, unknown>>>;
+				for (const name of names) {
+					const rows = await txRecord[name].getAll();
+					// Snapshot stays plain data even for entityClass stores.
+					result[name] = rows.map((row) =>
+						row !== null && typeof row === 'object' ? { ...row } : row
+					);
+				}
+				return result;
+			});
 		} catch (error) {
 			throw wrapIDBError(error, 'export');
 		}
 	}
 
 	/**
-	 * Import records one store at a time; each store uses its own transaction,
-	 * so an import is not atomic across stores.
+	 * Import records atomically: one readwrite transaction over exactly the
+	 * payload stores, so a failure in any store rolls back every store.
 	 */
 	async function importData(data: ExportedDatabase, options: ImportOptions = {}): Promise<void> {
 		try {
 			const merge = options.merge ?? true;
+			const entries: Array<[string, unknown[]]> = [];
 			for (const [name, rows] of Object.entries(data)) {
 				// Only own schema stores; '__proto__'/'constructor' payloads are ignored.
 				if (!Object.prototype.hasOwnProperty.call(config.stores, name)) continue;
 				if (!Array.isArray(rows)) continue;
-				const store = stores[name];
-				if (!store) continue;
-
-				if (!merge) {
-					// Clear+put in one transaction so a failure leaves the store untouched.
-					await transaction(
-						'readwrite',
-						name as Extract<keyof TSchema, string>,
-						async (txStores) => {
-							const txStore = (
-								txStores as unknown as Record<string, IStore<Record<string, unknown>>>
-							)[name];
-							await txStore.clear();
-							if (rows.length > 0) {
-								await txStore.putMany(rows as Record<string, unknown>[]);
-							}
-						}
-					);
-				} else if (rows.length > 0) {
-					await store.putMany(rows as Record<string, unknown>[]);
-				}
+				entries.push([name, rows]);
 			}
+			if (entries.length === 0) return;
+
+			await transaction(
+				'readwrite',
+				entries.map(([name]) => name) as Array<Extract<keyof TSchema, string>>,
+				async (txStores) => {
+					const txRecord = txStores as unknown as Record<string, IStore<Record<string, unknown>>>;
+					for (const [name, rows] of entries) {
+						const txStore = txRecord[name];
+						if (!merge) await txStore.clear();
+						if (rows.length > 0) {
+							await txStore.putMany(rows as Record<string, unknown>[]);
+						}
+					}
+				}
+			);
 		} catch (error) {
 			throw wrapIDBError(error, 'import');
 		}
@@ -324,6 +406,12 @@ function createSSRDatabase<TSchema extends DBSchema>(
 			aboveOrEqual: () => builder,
 			below: () => builder,
 			belowOrEqual: () => builder,
+			anyOf: () => builder,
+			or: () => builder,
+			filter: () => builder,
+			distinct: () => builder,
+			orderBy: () => builder,
+			reverse: () => builder,
 			limit: (n: number) => {
 				validateCount('limit', n);
 				return builder;
@@ -377,13 +465,26 @@ function createSSRDatabase<TSchema extends DBSchema>(
 			);
 		},
 		close: () => Promise.resolve(),
-		transaction: async <K extends Extract<keyof TSchema, string>, R>(
+		transaction: async <R>(
 			_mode: IDBTransactionMode,
-			storeNames: K | K[],
-			callback: (tx: TransactionStores<TSchema, K>) => R | Promise<R>
+			storeNamesOrCallback:
+				| Extract<keyof TSchema, string>
+				| Array<Extract<keyof TSchema, string>>
+				| ((tx: TransactionStores<TSchema, Extract<keyof TSchema, string>>) => R | Promise<R>),
+			callback?: (tx: TransactionStores<TSchema, Extract<keyof TSchema, string>>) => R | Promise<R>
 		): Promise<R> => {
 			handleSSR(config.ssr, 'transaction', undefined);
-			const names = (typeof storeNames === 'string' ? [storeNames] : storeNames) as string[];
+			const callbackForm = typeof storeNamesOrCallback === 'function';
+			const names = (
+				callbackForm
+					? Object.keys(stores)
+					: typeof storeNamesOrCallback === 'string'
+						? [storeNamesOrCallback]
+						: (storeNamesOrCallback as string[])
+			) as string[];
+			const runCallback = (callbackForm ? storeNamesOrCallback : callback) as (
+				tx: TransactionStores<TSchema, Extract<keyof TSchema, string>>
+			) => R | Promise<R>;
 			if (names.length === 0) {
 				throw new IDBError('[svelte-idb] transaction requires at least one store name.');
 			}
@@ -394,7 +495,9 @@ function createSSRDatabase<TSchema extends DBSchema>(
 				}
 				txStores[name] = stores[name];
 			}
-			return await callback(txStores as unknown as TransactionStores<TSchema, K>);
+			return await runCallback(
+				txStores as unknown as TransactionStores<TSchema, Extract<keyof TSchema, string>>
+			);
 		},
 		export: async (): Promise<ExportedDatabase> =>
 			handleSSR(config.ssr, 'export', {} as ExportedDatabase),

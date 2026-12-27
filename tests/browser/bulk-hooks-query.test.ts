@@ -410,4 +410,100 @@ describe('bulk operations, hooks, and query limit/offset', () => {
 			currentDB.users.where('byAge').limit(1).offset(1).aboveOrEqual(20).toArray()
 		).resolves.toMatchObject([{ name: 'B', age: 30 }]);
 	});
+
+	test('async beforeAdd transforms values (single and bulk) and async failures prevent writes', async () => {
+		dbName = `svelte-idb-async-hooks-${crypto.randomUUID()}`;
+		const currentDB = createDB({
+			name: dbName,
+			version: 1,
+			stores: {
+				items: {
+					keyPath: 'id',
+					autoIncrement: true,
+					hooks: {
+						beforeAdd: async (value) => {
+							await Promise.resolve();
+							if (value.label === 'bad') throw new Error('async blocked');
+							return { ...value, label: String(value.label).toUpperCase() };
+						}
+					}
+				}
+			}
+		});
+		db = currentDB;
+
+		const key = await currentDB.items.add({ label: 'alpha' });
+		await expect(currentDB.items.get(key)).resolves.toEqual({ id: key, label: 'ALPHA' });
+
+		await currentDB.items.addMany([{ label: 'beta' }, { label: 'gamma' }]);
+		await expect(currentDB.items.getAll()).resolves.toMatchObject([
+			{ label: 'ALPHA' },
+			{ label: 'BETA' },
+			{ label: 'GAMMA' }
+		]);
+
+		await expect(currentDB.items.add({ label: 'bad' })).rejects.toThrow(/async blocked/);
+		await expect(currentDB.items.addMany([{ label: 'ok' }, { label: 'bad' }])).rejects.toThrow(
+			/async blocked/
+		);
+		await expect(currentDB.items.count()).resolves.toBe(3);
+	});
+
+	test('a rejecting async afterAdd on an unbound write aborts it', async () => {
+		dbName = `svelte-idb-async-after-${crypto.randomUUID()}`;
+		const currentDB = createDB({
+			name: dbName,
+			version: 1,
+			stores: {
+				items: {
+					keyPath: 'id',
+					autoIncrement: true,
+					hooks: {
+						afterAdd: async () => {
+							await Promise.resolve();
+							throw new Error('async after boom');
+						}
+					}
+				}
+			}
+		});
+		db = currentDB;
+
+		await expect(currentDB.items.add({ label: 'doomed' })).rejects.toThrow(/async after boom/);
+		await expect(currentDB.items.count()).resolves.toBe(0);
+	});
+
+	test('globalHooks apply to every store and per-store hooks override per hook name', async () => {
+		dbName = `svelte-idb-global-hooks-${crypto.randomUUID()}`;
+		const afterCalls: string[] = [];
+		const currentDB = createDB({
+			name: dbName,
+			version: 1,
+			globalHooks: {
+				beforeAdd: (value) => ({ ...value, tag: 'global' }),
+				afterAdd: (key) => {
+					afterCalls.push(`global:${String(key)}`);
+				}
+			},
+			stores: {
+				alpha: { keyPath: 'id', autoIncrement: true },
+				beta: {
+					keyPath: 'id',
+					autoIncrement: true,
+					hooks: {
+						// Overrides only beforeAdd; the global afterAdd still applies.
+						beforeAdd: (value) => ({ ...value, tag: 'per-store' })
+					}
+				}
+			}
+		});
+		db = currentDB;
+
+		await currentDB.alpha.add({ name: 'a' });
+		await currentDB.beta.add({ name: 'b' });
+
+		await expect(currentDB.alpha.getAll()).resolves.toMatchObject([{ tag: 'global' }]);
+		await expect(currentDB.beta.getAll()).resolves.toMatchObject([{ tag: 'per-store' }]);
+		expect(afterCalls).toEqual(['global:1', 'global:1']);
+	});
 });

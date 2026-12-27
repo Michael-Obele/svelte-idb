@@ -322,6 +322,75 @@ describe('multi-store transactions', () => {
 	});
 });
 
+describe('all-stores transaction overload and async deferred hooks', () => {
+	let dbName = '';
+	let db: { close(): Promise<void> } | undefined;
+
+	afterEach(async () => {
+		if (db) {
+			await db.close();
+			db = undefined;
+		}
+		if (dbName) {
+			await deleteDatabase(dbName);
+			dbName = '';
+		}
+	});
+
+	test('transaction(mode, callback) scopes all schema stores and commits', async () => {
+		dbName = `svelte-idb-tx-all-${crypto.randomUUID()}`;
+		const currentDB = createTxDB(dbName);
+		db = currentDB;
+
+		const result = await currentDB.transaction('readwrite', async (tx) => {
+			await tx.users.add({ id: 1, name: 'Alice' });
+			const postId = await tx.posts.add({ title: 'Hello', userId: 1, slug: 'hello' });
+			return postId;
+		});
+
+		expect(result).toBe(1);
+		await expect(currentDB.users.getAll()).resolves.toEqual([{ id: 1, name: 'Alice' }]);
+		await expect(currentDB.posts.count()).resolves.toBe(1);
+
+		await expect(
+			currentDB.transaction('readwrite', async (tx) => {
+				await tx.users.add({ id: 2, name: 'Bob' });
+				await tx.posts.add({ title: 'Doomed', userId: 2, slug: 'doomed' });
+				throw new Error('rollback all');
+			})
+		).rejects.toThrow(/rollback all/);
+		await expect(currentDB.users.count()).resolves.toBe(1);
+		await expect(currentDB.posts.count()).resolves.toBe(1);
+	});
+
+	test('transaction completion awaits async deferred after* hooks', async () => {
+		dbName = `svelte-idb-tx-async-after-${crypto.randomUUID()}`;
+		const afterCalls: string[] = [];
+		const currentDB = createDB({
+			name: dbName,
+			version: 1,
+			stores: {
+				users: {
+					keyPath: 'id',
+					hooks: {
+						afterAdd: async (key) => {
+							await Promise.resolve();
+							afterCalls.push(String(key));
+						}
+					}
+				}
+			}
+		});
+		db = currentDB;
+
+		await currentDB.transaction('readwrite', 'users', async (tx) => {
+			await tx.users.add({ id: 1, name: 'A' });
+			expect(afterCalls).toEqual([]);
+		});
+		expect(afterCalls).toEqual(['1']);
+	});
+});
+
 describe('missing IndexedDB in a browser', () => {
 	// Full SSR-strategy coverage lives in tests/node/ssr.test.ts; a real
 	// browser window cannot be stubbed away, so this asserts the missing-IDB throw.

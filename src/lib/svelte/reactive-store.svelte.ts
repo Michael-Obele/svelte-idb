@@ -9,6 +9,7 @@
 
 import type { IQueryBuilder, IStore, ILiveQuery } from '../core/types.js';
 import type { ChangeNotifier } from '../core/change-notifier.js';
+import { IDBError } from '../core/errors.js';
 import { validateCount } from '../core/query-builder.js';
 import { LiveQuery } from './live-query.svelte.js';
 
@@ -40,6 +41,12 @@ export interface ILiveQueryBuilder<T> {
 	aboveOrEqual(value: IDBValidKey): ILiveQueryBuilder<T>;
 	below(value: IDBValidKey): ILiveQueryBuilder<T>;
 	belowOrEqual(value: IDBValidKey): ILiveQueryBuilder<T>;
+	anyOf(values: IDBValidKey[]): ILiveQueryBuilder<T>;
+	or(other: ILiveQueryBuilder<T>): ILiveQueryBuilder<T>;
+	filter(predicate: (value: T) => boolean): ILiveQueryBuilder<T>;
+	distinct(): ILiveQueryBuilder<T>;
+	orderBy(keyPath: string): ILiveQueryBuilder<T>;
+	reverse(): ILiveQueryBuilder<T>;
 	limit(n: number): ILiveQueryBuilder<T>;
 	offset(n: number): ILiveQueryBuilder<T>;
 	toArray(): ILiveQuery<T[]>;
@@ -66,7 +73,7 @@ function applyRange<T>(builder: IQueryBuilder<T>, range?: RangeSpec): IQueryBuil
 	}
 }
 
-/** Stores range/limit/offset as immutable fields and builds a live query at each terminal. */
+/** Stores range/pipeline state as immutable fields and builds a live query at each terminal. */
 class LiveQueryBuilder<T> implements ILiveQueryBuilder<T> {
 	private store: IStore<T>;
 	private storeName: string;
@@ -75,6 +82,12 @@ class LiveQueryBuilder<T> implements ILiveQueryBuilder<T> {
 	private range?: RangeSpec;
 	private _limit?: number;
 	private _offset?: number;
+	private _anyOf?: IDBValidKey[];
+	private _orBuilders: Array<IQueryBuilder<T>>;
+	private _filters: Array<(value: T) => boolean>;
+	private _distinct: boolean;
+	private _orderByKeyPath?: string;
+	private _reverse: boolean;
 
 	constructor(
 		store: IStore<T>,
@@ -83,7 +96,13 @@ class LiveQueryBuilder<T> implements ILiveQueryBuilder<T> {
 		indexName: string,
 		range?: RangeSpec,
 		limit?: number,
-		offset?: number
+		offset?: number,
+		anyOfValues?: IDBValidKey[],
+		orBuilders?: Array<IQueryBuilder<T>>,
+		filters?: Array<(value: T) => boolean>,
+		distinctFlag?: boolean,
+		orderByKeyPath?: string,
+		reverseFlag?: boolean
 	) {
 		this.store = store;
 		this.storeName = storeName;
@@ -92,22 +111,52 @@ class LiveQueryBuilder<T> implements ILiveQueryBuilder<T> {
 		this.range = range;
 		this._limit = limit;
 		this._offset = offset;
+		this._anyOf = anyOfValues;
+		this._orBuilders = orBuilders ? [...orBuilders] : [];
+		this._filters = filters ? [...filters] : [];
+		this._distinct = distinctFlag ?? false;
+		this._orderByKeyPath = orderByKeyPath;
+		this._reverse = reverseFlag ?? false;
 	}
 
-	private clone(range?: RangeSpec, limit?: number, offset?: number): LiveQueryBuilder<T> {
+	private clone(patch: {
+		range?: RangeSpec;
+		clearRange?: boolean;
+		limit?: number;
+		offset?: number;
+		anyOf?: IDBValidKey[];
+		clearAnyOf?: boolean;
+		orBuilders?: Array<IQueryBuilder<T>>;
+		clearOr?: boolean;
+		filters?: Array<(value: T) => boolean>;
+		distinct?: boolean;
+		orderByKeyPath?: string;
+		reverse?: boolean;
+	}): LiveQueryBuilder<T> {
 		return new LiveQueryBuilder<T>(
 			this.store,
 			this.storeName,
 			this.notifier,
 			this.indexName,
-			range ?? this.range,
-			limit ?? this._limit,
-			offset ?? this._offset
+			patch.clearRange ? undefined : (patch.range ?? this.range),
+			patch.limit ?? this._limit,
+			patch.offset ?? this._offset,
+			patch.clearAnyOf ? undefined : (patch.anyOf ?? this._anyOf),
+			patch.clearOr ? [] : (patch.orBuilders ?? this._orBuilders),
+			patch.filters ?? this._filters,
+			patch.distinct ?? this._distinct,
+			patch.orderByKeyPath ?? this._orderByKeyPath,
+			patch.reverse ?? this._reverse
 		);
 	}
 
+	private rangeClone(range: RangeSpec): LiveQueryBuilder<T> {
+		// Range methods clear anyOf and or-unions, and vice versa.
+		return this.clone({ range, clearAnyOf: true, clearOr: true });
+	}
+
 	equals(value: IDBValidKey): ILiveQueryBuilder<T> {
-		return this.clone({ type: 'equals', value });
+		return this.rangeClone({ type: 'equals', value });
 	}
 
 	between(
@@ -116,33 +165,79 @@ class LiveQueryBuilder<T> implements ILiveQueryBuilder<T> {
 		lowerOpen: boolean = false,
 		upperOpen: boolean = false
 	): ILiveQueryBuilder<T> {
-		return this.clone({ type: 'between', lower, upper, lowerOpen, upperOpen });
+		return this.rangeClone({ type: 'between', lower, upper, lowerOpen, upperOpen });
 	}
 
 	above(value: IDBValidKey): ILiveQueryBuilder<T> {
-		return this.clone({ type: 'above', value });
+		return this.rangeClone({ type: 'above', value });
 	}
 
 	aboveOrEqual(value: IDBValidKey): ILiveQueryBuilder<T> {
-		return this.clone({ type: 'aboveOrEqual', value });
+		return this.rangeClone({ type: 'aboveOrEqual', value });
 	}
 
 	below(value: IDBValidKey): ILiveQueryBuilder<T> {
-		return this.clone({ type: 'below', value });
+		return this.rangeClone({ type: 'below', value });
 	}
 
 	belowOrEqual(value: IDBValidKey): ILiveQueryBuilder<T> {
-		return this.clone({ type: 'belowOrEqual', value });
+		return this.rangeClone({ type: 'belowOrEqual', value });
+	}
+
+	anyOf(values: IDBValidKey[]): ILiveQueryBuilder<T> {
+		return this.clone({ clearRange: true, anyOf: [...values], clearOr: true });
+	}
+
+	or(other: ILiveQueryBuilder<T>): ILiveQueryBuilder<T> {
+		if (!(other instanceof LiveQueryBuilder)) {
+			throw new IDBError(
+				'[svelte-idb] or() requires a live query builder for the same store and index.'
+			);
+		}
+		if (other.storeName !== this.storeName || other.indexName !== this.indexName) {
+			throw new IDBError(
+				`[svelte-idb] or() requires a builder for ${this.storeName}.where(${this.indexName}), got ${other.storeName}.where(${other.indexName}).`
+			);
+		}
+		if (
+			other._anyOf !== undefined ||
+			other._orBuilders.length > 0 ||
+			other._filters.length > 0 ||
+			other._distinct ||
+			other._orderByKeyPath !== undefined ||
+			other._reverse
+		) {
+			throw new IDBError(
+				'[svelte-idb] or() cannot union a builder carrying pipeline ops (anyOf/filter/distinct/orderBy/reverse).'
+			);
+		}
+		return this.clone({ orBuilders: [...this._orBuilders, other.build()] });
+	}
+
+	filter(predicate: (value: T) => boolean): ILiveQueryBuilder<T> {
+		return this.clone({ filters: [...this._filters, predicate] });
+	}
+
+	distinct(): ILiveQueryBuilder<T> {
+		return this.clone({ distinct: true });
+	}
+
+	orderBy(keyPath: string): ILiveQueryBuilder<T> {
+		return this.clone({ orderByKeyPath: keyPath });
+	}
+
+	reverse(): ILiveQueryBuilder<T> {
+		return this.clone({ reverse: true });
 	}
 
 	limit(n: number): ILiveQueryBuilder<T> {
 		validateCount('limit', n);
-		return this.clone(undefined, n);
+		return this.clone({ limit: n });
 	}
 
 	offset(n: number): ILiveQueryBuilder<T> {
 		validateCount('offset', n);
-		return this.clone(undefined, undefined, n);
+		return this.clone({ offset: n });
 	}
 
 	toArray(): ILiveQuery<T[]> {
@@ -164,6 +259,12 @@ class LiveQueryBuilder<T> implements ILiveQueryBuilder<T> {
 
 	private build(): IQueryBuilder<T> {
 		let builder = applyRange(this.store.where(this.indexName), this.range);
+		if (this._anyOf !== undefined) builder = builder.anyOf(this._anyOf);
+		for (const other of this._orBuilders) builder = builder.or(other);
+		for (const predicate of this._filters) builder = builder.filter(predicate);
+		if (this._distinct) builder = builder.distinct();
+		if (this._orderByKeyPath !== undefined) builder = builder.orderBy(this._orderByKeyPath);
+		if (this._reverse) builder = builder.reverse();
 		if (this._limit !== undefined) builder = builder.limit(this._limit);
 		if (this._offset !== undefined) builder = builder.offset(this._offset);
 		return builder;

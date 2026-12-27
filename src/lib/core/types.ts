@@ -17,21 +17,37 @@ export interface IndexConfig {
 	multiEntry?: boolean;
 }
 
-/** Synchronous hooks for intercepting store mutations. */
+/**
+ * Hooks for intercepting store mutations.
+ * before* may return a Promise; after* may return a Promise<void>.
+ *
+ * Async after-hooks on unbound single ops are awaited in the request's
+ * onsuccess: rejection aborts the transaction, fulfilment resolves it.
+ * Caveat: an after-hook that awaits a macrotask (e.g. setTimeout) may not
+ * roll back — the transaction can commit before the promise settles.
+ * In a caller-managed transaction, after* hooks are deferred to commit.
+ */
 export interface StoreHooks<T> {
 	/** Called before add; return a value to replace what gets stored. */
-	beforeAdd?: (value: T) => T | void;
+	beforeAdd?: (value: T) => T | void | Promise<T | void>;
 	/** Called after add succeeds. */
-	afterAdd?: (key: IDBValidKey, value: T) => void;
+	afterAdd?:
+		| ((key: IDBValidKey, value: T) => void)
+		| ((key: IDBValidKey, value: T) => Promise<void>);
 	/** Called before put; return a value to replace what gets stored. */
-	beforePut?: (value: T) => T | void;
+	beforePut?: (value: T) => T | void | Promise<T | void>;
 	/** Called after put succeeds. */
-	afterPut?: (key: IDBValidKey, value: T) => void;
+	afterPut?:
+		| ((key: IDBValidKey, value: T) => void)
+		| ((key: IDBValidKey, value: T) => Promise<void>);
 	/** Called before delete. */
-	beforeDelete?: (key: IDBValidKey) => void;
+	beforeDelete?: ((key: IDBValidKey) => void) | ((key: IDBValidKey) => Promise<void>);
 	/** Called after delete succeeds. */
-	afterDelete?: (key: IDBValidKey) => void;
+	afterDelete?: ((key: IDBValidKey) => void) | ((key: IDBValidKey) => Promise<void>);
 }
+
+/** Entity constructor used to revive plain records on read (never invoked). */
+export type EntityClass = abstract new (...args: any[]) => object;
 
 /** Configuration for a single object store. */
 export interface StoreConfig {
@@ -41,8 +57,14 @@ export interface StoreConfig {
 	autoIncrement?: boolean;
 	/** Secondary indexes for querying. */
 	indexes?: Record<string, IndexConfig>;
-	/** Per-store mutation hooks (synchronous to avoid transaction auto-commit). */
+	/** Per-store mutation hooks. */
 	hooks?: StoreHooks<Record<string, unknown>>;
+	/**
+	 * Entity class revived on every read via Object.create(prototype) +
+	 * Object.assign(plain) — the constructor is never called. Writes store
+	 * plain structured-clone data as usual.
+	 */
+	entityClass?: EntityClass;
 }
 
 /** A schema is a map of store names to their configurations. */
@@ -61,6 +83,12 @@ export interface DatabaseConfig<TSchema extends DBSchema> {
 	version: number;
 	/** Store definitions. */
 	stores: TSchema;
+	/**
+	 * Global hooks merged per hook name under each store's own hooks
+	 * (`{...global, ...perStore}`): a per-store hook overrides the global
+	 * hook of the same name; other global hooks still apply.
+	 */
+	globalHooks?: StoreHooks<Record<string, unknown>>;
 	/** SSR behavior: 'noop' (default), 'throw', or custom handler. */
 	ssr?: SSRStrategy;
 	/** Migration function called during version upgrades. */
@@ -106,6 +134,22 @@ export interface IQueryBuilder<T> {
 	aboveOrEqual(value: IDBValidKey): IQueryBuilder<T>;
 	below(value: IDBValidKey): IQueryBuilder<T>;
 	belowOrEqual(value: IDBValidKey): IQueryBuilder<T>;
+	/** Union of equals() per value. Clears any single range, and vice versa. */
+	anyOf(values: IDBValidKey[]): IQueryBuilder<T>;
+	/**
+	 * Union this query with another builder for the same store+index.
+	 * Throws IDBError if the other store/index differs or it carries
+	 * pipeline ops (anyOf/filter/distinct/orderBy/reverse).
+	 */
+	or(other: IQueryBuilder<T>): IQueryBuilder<T>;
+	/** In-memory filter applied after fetching (sync predicate). */
+	filter(predicate: (value: T) => boolean): IQueryBuilder<T>;
+	/** Dedupe by index key, first wins. */
+	distinct(): IQueryBuilder<T>;
+	/** In-memory sort by property (undefined last ascending, stable). */
+	orderBy(keyPath: string): IQueryBuilder<T>;
+	/** Reverse the final order. */
+	reverse(): IQueryBuilder<T>;
 	/** Limit the number of records returned by toArray(). */
 	limit(n: number): IQueryBuilder<T>;
 	/** Skip n records before returning results. */
@@ -177,9 +221,14 @@ export type Database<TSchema extends DBSchema> = {
 		storeNames: K | K[],
 		callback: (tx: TransactionStores<TSchema, K>) => R | Promise<R>
 	): Promise<R>;
-	/** Export all schema stores as plain arrays of records. */
+	/** Run a transaction over ALL schema stores; rolls back on callback failure. */
+	transaction<R>(
+		mode: IDBTransactionMode,
+		callback: (tx: TransactionStores<TSchema, Extract<keyof TSchema, string>>) => R | Promise<R>
+	): Promise<R>;
+	/** Export all schema stores as plain arrays of records (one consistent snapshot). */
 	export(): Promise<ExportedDatabase>;
-	/** Import records per store. Each store uses its own transaction (not atomic across stores). */
+	/** Import records atomically in one readwrite transaction across the payload stores. */
 	import(data: ExportedDatabase, options?: ImportOptions): Promise<void>;
 };
 

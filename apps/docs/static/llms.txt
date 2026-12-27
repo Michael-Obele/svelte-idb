@@ -1,0 +1,163 @@
+# svelte-idb
+
+> Zero-dependency, SSR-safe, Svelte 5 runes-native IndexedDB wrapper with typed schemas, live queries, transactions, bulk operations, hooks, cross-tab sync, and export/import. Peer dependency: svelte ^5.0.0. No runtime dependencies.
+
+svelte-idb bridges imperative IndexedDB and Svelte 5 reactivity. Define a typed schema once; CRUD, indexed queries, and live queries are fully typed. Mutations automatically refresh live queries (microtask-batched). On the server every operation safely no-ops (configurable). This is the complete API in one file; human docs live at https://idb.svelte-apps.me/docs
+
+## Install
+
+```bash
+bun add svelte-idb
+# or: npm install svelte-idb / pnpm add svelte-idb
+```
+
+## Entry points
+
+```ts
+import { createDB } from 'svelte-idb';            // core, framework-agnostic
+import { createReactiveDB } from 'svelte-idb/svelte'; // Svelte 5 runes layer
+```
+
+## Quick start
+
+```ts
+import { createReactiveDB } from 'svelte-idb/svelte';
+
+const db = createReactiveDB({
+  name: 'my-app',
+  version: 1,
+  stores: {
+    todos: {
+      keyPath: 'id',
+      autoIncrement: true,
+      indexes: { byDone: { keyPath: 'done' }, byCreatedAt: { keyPath: 'createdAt' } }
+    }
+  }
+});
+
+const todos = db.todos.liveAll();
+await db.todos.add({ text: 'Hello', done: false, createdAt: Date.now() });
+// todos.current / todos.loading / todos.error / todos.lastUpdatedAt update automatically
+```
+
+## Core API
+
+`createDB(config)` and `createReactiveDB(config)` take `DatabaseConfig`:
+`{ name: string, version: number, stores: DBSchema, ssr?: SSRStrategy, globalHooks?: StoreHooks<Record<string, unknown>>, onUpgrade?, onBlocked?, debug?: boolean, crossTab?: boolean }`.
+Increment `version` on every schema change. `onUpgrade(db, oldVersion, newVersion, transaction)` runs custom migrations; changed indexes are recreated automatically when their config differs.
+
+Store config: `{ keyPath: string, autoIncrement?: boolean, indexes?: Record<string, { keyPath: string | string[], unique?: boolean, multiEntry?: boolean }>, hooks?: StoreHooks<...>, entityClass?: EntityClass }`.
+
+### Store methods (IStore<T>, all return Promises)
+
+- `add(value): Promise<IDBValidKey>` — insert; throws `IDBConstraintError` on duplicate key.
+- `put(value): Promise<IDBValidKey>` — upsert.
+- `addMany(values): Promise<IDBValidKey[]>` — one atomic transaction, keys in input order, all-or-nothing.
+- `putMany(values): Promise<IDBValidKey[]>` — atomic upsert batch.
+- `get(key): Promise<T | undefined>`
+- `getAll(): Promise<T[]>`
+- `getAllFromIndex(indexName, query?, count?): Promise<T[]>` — query is a key or `IDBKeyRange`.
+- `where(indexName): IQueryBuilder<T>` — chainable index query (below).
+- `delete(key): Promise<void>`
+- `deleteMany(keys): Promise<void>` — one atomic transaction.
+- `clear(): Promise<void>`
+- `count(): Promise<number>`
+
+### Query builder (`where(index).…`)
+
+Immutable: every chain method returns a new builder.
+
+- Ranges: `equals(v)`, `between(lo, hi, lowerOpen?, upperOpen?)`, `above(v)`, `aboveOrEqual(v)`, `below(v)`, `belowOrEqual(v)`.
+- `anyOf(values: IDBValidKey[])` — union of equals per value; replaces the main range (and vice versa).
+- `or(other)` — union with another builder on the same store and index. Throws `IDBError` if store/index differs or the other builder carries pipeline ops.
+- `filter(predicate: (value: T) => boolean)` — in-memory filter after fetch (sync predicate).
+- `distinct()` — dedupe by index key, first wins.
+- `orderBy(keyPath: string)` — in-memory sort by property (undefined last ascending, stable).
+- `reverse()` — reverse final order.
+- `limit(n)` / `offset(n)` — non-negative integers, otherwise `RangeError`.
+- Terminals: `toArray(): Promise<T[]>`, `first(): Promise<T | undefined>` (after offset, ignores limit), `count(): Promise<number>` (after filter/distinct; ignores limit/offset).
+
+```ts
+const page = await db.users
+  .where('byAge').aboveOrEqual(18)
+  .or(db.users.where('byAge').equals(17))
+  .filter((u) => u.active)
+  .distinct()
+  .orderBy('name')
+  .offset(10).limit(5)
+  .toArray();
+```
+
+### Database methods
+
+- `transaction(mode, storeNames, callback)` or `transaction(mode, callback)` (all schema stores): one atomic multi-store transaction; rolls back if the callback throws/rejects or any request fails; resolves with the callback result after commit. On commit, after-hooks run and one batch notification fires per touched store. Keep awaits inside the callback IndexedDB-only: a non-IDB await (e.g. `setTimeout`) lets the transaction auto-commit early, and a later callback throw then rejects with an already-committed `IDBError` while writes persist (notifications still fire).
+- `export(): Promise<ExportedDatabase>` — every store read inside one readonly transaction (consistent snapshot) into `Record<storeName, unknown[]>`.
+- `import(data, options?: { merge?: boolean }): Promise<void>` — one atomic readwrite transaction across payload stores; `merge: true` (default) upserts via `putMany`, `merge: false` clears each store first. Unknown stores and non-array payloads are ignored.
+- `getRawDB(): Promise<IDBDatabase>` — native handle. On the server it rejects (or throws with `ssr: 'throw'`) instead of hanging.
+- `close(): Promise<void>` — closes the connection and the cross-tab channel.
+
+## Reactive layer (svelte-idb/svelte)
+
+`createReactiveDB(config)` returns `ReactiveDatabase`: each store is a `ReactiveStore` with all core methods plus:
+
+- `liveAll(): ILiveQuery<T[]>` (initial `[]`)
+- `liveGet(key): ILiveQuery<T | undefined>` (initial `undefined`)
+- `liveCount(): ILiveQuery<number>` (initial `0`)
+- `liveWhere(indexName)` — builder mirroring the core query builder (`equals`…`belowOrEqual`, `anyOf`, `or`, `filter`, `distinct`, `orderBy`, `reverse`, `limit`, `offset`) whose `toArray()` / `first()` / `count()` return `ILiveQuery<T[]>` / `ILiveQuery<T | undefined>` / `ILiveQuery<number>` that re-run on store changes.
+- `db.liveQuery(queryFn, storeNames)` — custom multi-store live query.
+- `db.transaction(...)`, `db.export()`, `db.import(...)` — same signatures as core; tx stores are `ReactiveStore` instances whose `live*` methods throw inside a transaction (use the database-level store for live queries).
+
+`ILiveQuery<T>`: `{ current, loading, error, lastUpdatedAt, refresh(), destroy() }`. `lastUpdatedAt` is `Date.now()` of the last success (0 before first success and on SSR). Always call `destroy()` when a live query is no longer needed. Overlapping re-queries are sequenced: only the latest run mutates state.
+
+## Hooks
+
+`StoreHooks<T>`: `beforeAdd`/`beforePut` (return a replacement value or void; may return a Promise), `afterAdd(key, value)`, `afterPut(key, value)`, `beforeDelete(key)`, `afterDelete(key)` (sync or async). A throwing before-hook prevents its write. In transactions, after-hooks are deferred to commit and never fire for rolled-back writes; a throwing async after-hook on an unbound single write aborts that write, but one awaiting a macrotask may not roll back (the transaction can commit first).
+Set hooks per store (`StoreConfig.hooks`) or globally (`DatabaseConfig.globalHooks`, merged per hook name: `{...global, ...perStore}`, so a per-store hook replaces the global hook of the same name).
+
+## Entity mapping
+
+`StoreConfig.entityClass` (an abstract constructor type): reads revive plain records via `Object.create(entityClass.prototype)` plus `Object.assign`, so the constructor never runs but prototype methods/getters work. Applies to `get`, `getAll`, `getAllFromIndex`, `where()` results, and live queries. Writes store plain structured-clone data as usual.
+
+## Cross-tab sync
+
+On by default when `BroadcastChannel` exists (`crossTab: false` opts out). Channel name: `svelte-idb:<database name>`. Only store names travel; other tabs re-query IndexedDB and refresh their live queries. Received events are not re-broadcast (no echo loop).
+
+## SSR behavior
+
+Detection is `typeof indexedDB !== 'undefined'`; a browser window without IndexedDB throws `IDBError` instead of silently no-oping. `ssr` strategy (default `'noop'`): `'noop'` returns safe defaults (add/put `0`, `get` undefined, `getAll` `[]`, `count` `0`, bulk `[]`, export `{}`, transaction runs the callback with noop stores), `'throw'` throws/rejects, a function is called with the operation name and defaults are returned. Live queries on the server hold initial values with `loading: false`, `lastUpdatedAt: 0`, and `refresh()` is a no-op.
+
+## Errors
+
+All extend `IDBError` (with `cause`): `IDBNotFoundError` (`.storeName`), `IDBConstraintError` (`.key`), `IDBVersionError`, `IDBAbortError`, `IDBTimeoutError`, `IDBDataCloneError`. `IDBDataCloneError` means you passed Svelte reactive state: snapshot first with `$state.snapshot(value)` (from `svelte` reactivity) before storing.
+
+## Rules worth knowing
+
+- Mutations notify live queries once per flush (microtask-batched). Sequential `await`ed writes each re-query; use `addMany()`/`putMany()` or unawaited writes in one turn for a single refresh.
+- `version` must increase for schema changes; reserved store names (`transaction`, `export`, `import`, `close`, `getRawDB`, `liveQuery`, `__proto__`, `constructor`, `prototype`) are rejected.
+- `filter()`, `distinct()`, and `orderBy()` run in memory over fetched matches; index ranges stay the fast path.
+- No sync/auth/collaboration exists in the library. The optional `svelte-idb-sync` package is in planning.
+
+## Docs
+
+- Installation: https://idb.svelte-apps.me/docs/installation
+- Quick start: https://idb.svelte-apps.me/docs/quick-start
+- createDB: https://idb.svelte-apps.me/docs/create-db
+- Store operations: https://idb.svelte-apps.me/docs/store-operations
+- Query builder: https://idb.svelte-apps.me/docs/query-builder
+- Transactions: https://idb.svelte-apps.me/docs/transactions
+- createReactiveDB: https://idb.svelte-apps.me/docs/create-reactive-db
+- LiveQuery: https://idb.svelte-apps.me/docs/live-query
+- Reactive queries (liveWhere): https://idb.svelte-apps.me/docs/reactive-queries
+- Types: https://idb.svelte-apps.me/docs/types
+- Error handling: https://idb.svelte-apps.me/docs/error-handling
+- SSR safety: https://idb.svelte-apps.me/docs/ssr-safety
+- Schema and migrations: https://idb.svelte-apps.me/docs/schema-migrations
+- Cross-tab: https://idb.svelte-apps.me/docs/cross-tab
+- Export and import: https://idb.svelte-apps.me/docs/export-import
+- ChangeNotifier: https://idb.svelte-apps.me/docs/change-notifier
+- Debug mode: https://idb.svelte-apps.me/docs/debug-mode
+- Compatibility: https://idb.svelte-apps.me/docs/compatibility
+- Benchmarks: https://idb.svelte-apps.me/docs/benchmarks
+- Migrating from Dexie: https://idb.svelte-apps.me/docs/migrating-from-dexie
+- Source: https://github.com/Michael-Obele/svelte-idb
+- npm: https://www.npmjs.com/package/svelte-idb

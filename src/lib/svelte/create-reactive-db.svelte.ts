@@ -44,9 +44,16 @@ export type ReactiveDatabase<TSchema extends DBSchema> = {
 		storeNames: K | K[],
 		callback: (tx: ReactiveTransactionStores<TSchema, K>) => R | Promise<R>
 	): Promise<R>;
+	/** Run a transaction over ALL schema stores with ReactiveStore instances. */
+	transaction<R>(
+		mode: IDBTransactionMode,
+		callback: (
+			tx: ReactiveTransactionStores<TSchema, Extract<keyof TSchema, string>>
+		) => R | Promise<R>
+	): Promise<R>;
 	/** Export all schema stores as plain arrays of records. */
 	export(): Promise<ExportedDatabase>;
-	/** Import records per store. Each store uses its own transaction (not atomic across stores). */
+	/** Import records atomically in one readwrite transaction across the payload stores. */
 	import(data: ExportedDatabase, options?: ImportOptions): Promise<void>;
 };
 
@@ -99,12 +106,23 @@ export function createReactiveDB<TSchema extends DBSchema>(
 		reactiveStores[name] = new ReactiveStore(coreStore, notifier);
 	}
 
-	async function transaction<K extends Extract<keyof TSchema, string>, R>(
+	async function transaction<R>(
 		mode: IDBTransactionMode,
-		storeNames: K | K[],
-		callback: (tx: ReactiveTransactionStores<TSchema, K>) => R | Promise<R>
+		storeNamesOrCallback:
+			| Extract<keyof TSchema, string>
+			| Array<Extract<keyof TSchema, string>>
+			| ((
+					tx: ReactiveTransactionStores<TSchema, Extract<keyof TSchema, string>>
+			  ) => R | Promise<R>),
+		callback?: (
+			tx: ReactiveTransactionStores<TSchema, Extract<keyof TSchema, string>>
+		) => R | Promise<R>
 	): Promise<R> {
-		return rawDB.transaction(mode, storeNames, (tx: TransactionStores<TSchema, K>) => {
+		const callbackForm = typeof storeNamesOrCallback === 'function';
+		const runCallback = (callbackForm ? storeNamesOrCallback : callback) as (
+			tx: ReactiveTransactionStores<TSchema, Extract<keyof TSchema, string>>
+		) => R | Promise<R>;
+		const wrap = (tx: TransactionStores<TSchema, Extract<keyof TSchema, string>>) => {
 			const reactiveTxStores: Record<string, ReactiveStore<Record<string, unknown>>> = {};
 			const coreStores = tx as Record<string, IStore<Record<string, unknown>>>;
 			for (const [name, coreStore] of Object.entries(coreStores)) {
@@ -112,8 +130,24 @@ export function createReactiveDB<TSchema extends DBSchema>(
 					transactionBound: true
 				});
 			}
-			return callback(reactiveTxStores as unknown as ReactiveTransactionStores<TSchema, K>);
-		});
+			return runCallback(
+				reactiveTxStores as unknown as ReactiveTransactionStores<
+					TSchema,
+					Extract<keyof TSchema, string>
+				>
+			);
+		};
+		if (callbackForm) {
+			return rawDB.transaction(
+				mode,
+				wrap as (tx: TransactionStores<TSchema, Extract<keyof TSchema, string>>) => R | Promise<R>
+			);
+		}
+		return rawDB.transaction(
+			mode,
+			storeNamesOrCallback as Extract<keyof TSchema, string>,
+			wrap as (tx: TransactionStores<TSchema, Extract<keyof TSchema, string>>) => R | Promise<R>
+		);
 	}
 
 	const database = {
