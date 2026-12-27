@@ -27,6 +27,7 @@
 					<li>
 						<a
 							href="/docs/{doc.slug}"
+							aria-current={currentSlug === doc.slug ? 'page' : undefined}
 							class="flex items-center gap-2 rounded-lg px-3 py-2 text-sm transition-colors {currentSlug ===
 							doc.slug
 								? 'bg-sky-500/10 font-medium text-sky-400'

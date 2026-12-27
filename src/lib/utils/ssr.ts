@@ -12,6 +12,11 @@ export function isBrowser(): boolean {
 	return typeof globalThis !== 'undefined' && typeof globalThis.indexedDB !== 'undefined';
 }
 
+/** Returns true when a window exists, even if IndexedDB is missing. */
+export function hasWindow(): boolean {
+	return typeof globalThis !== 'undefined' && typeof globalThis.window !== 'undefined';
+}
+
 /**
  * Handles an SSR operation based on the configured strategy.
  * - 'noop': returns the provided default value silently.

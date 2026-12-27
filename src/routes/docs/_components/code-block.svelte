@@ -26,10 +26,14 @@
 	let lang: BundledLanguage = $derived(langMap[language] ?? 'typescript');
 	let copied = $state(false);
 
-	function copyCode() {
-		navigator.clipboard.writeText(code);
-		copied = true;
-		setTimeout(() => (copied = false), 2000);
+	async function copyCode() {
+		try {
+			await navigator.clipboard.writeText(code);
+			copied = true;
+			setTimeout(() => (copied = false), 2000);
+		} catch {
+			copied = false;
+		}
 	}
 </script>
 
@@ -47,7 +51,7 @@
 				<span class="ml-3 font-mono text-xs text-slate-500">{title}</span>
 			</div>
 			<button
-				class="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs text-slate-500 opacity-0 transition-all group-hover:opacity-100 hover:bg-slate-800 hover:text-slate-300"
+				class="flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs text-slate-500 opacity-0 transition-all group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-slate-800 hover:text-slate-300 focus-visible:opacity-100"
 				onclick={copyCode}
 			>
 				{#if copied}

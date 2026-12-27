@@ -35,9 +35,15 @@
 - **🛡️ SSR Safe By Design:** Safely use it in SvelteKit SSR environments. Automatically no-ops or uses safe defaults on the server.
 - **🎈 Tiny & Zero-Dependency:** Less than 2KB minzipped. No external libraries, just pure modern browser APIs.
 - **🏷️ First-Class TypeScript:** Define your schema once and enjoy type-safe queries, stores, and autocomplete everywhere.
-- **🔄 Automatic Live Queries:** Mutations (`add`, `put`, `delete`, `clear`) automatically trigger microtask-batched reactivity for optimal performance.
-- **🗂️ Indexed Query Builder (MVP):** Query secondary indexes with `where(index).equals(value)` plus range operators like `between`, `above`, and `below`.
-- **🧩 Dual Exports:** Clean Separation between core logic and Svelte-specific reactive hooks.
+- **🔄 Automatic Live Queries:** Mutations (`add`, `put`, `delete`, `clear`, and bulk ops) automatically trigger microtask-batched reactivity for optimal performance.
+- **🗂️ Indexed Query Builder:** Query secondary indexes with `where(index).equals(value)`, range operators, `limit()`, and `offset()`.
+- **📡 Reactive Indexed Queries:** Use `liveWhere(index)` for index filters that update your UI as data changes.
+- **🔒 Transactions:** Multi-store atomic operations with automatic rollback on errors.
+- **📦 Bulk Operations:** `addMany`, `putMany`, and `deleteMany` run in one all-or-nothing transaction and return keys in input order.
+- **🪝 Store Hooks:** Synchronous `before*` and `after*` callbacks for add, put, and delete.
+- **🌐 Cross-Tab Sync:** Broadcast change notifications across same-origin tabs with `BroadcastChannel`.
+- **💾 Export & Import:** Read all stores into plain objects and restore them with merge or replace semantics.
+- **🧩 Dual Exports:** Clean separation between core logic and Svelte-specific reactive hooks.
 
 ---
 
@@ -64,27 +70,27 @@ Use `createReactiveDB` to define your schema, stores, and configuration. Do this
 import { createReactiveDB } from 'svelte-idb/svelte';
 
 export interface Todo {
-  id?: number;
-  text: string;
-  done: boolean;
-  createdAt: number;
+	id?: number;
+	text: string;
+	done: boolean;
+	createdAt: number;
 }
 
 export const db = createReactiveDB({
-  name: 'my-app-db',
-  version: 1,
-  stores: {
-    todos: {
-      keyPath: 'id',
-      autoIncrement: true, // Auto-generates IDs for new records
-    }
-  }
+	name: 'my-app-db',
+	version: 1,
+	stores: {
+		todos: {
+			keyPath: 'id',
+			autoIncrement: true // Auto-generates IDs for new records
+		}
+	}
 });
 ```
 
 ### 2. Use Live Queries in your Components
 
-Use the `.liveAll()`, `.liveGet()`, or `.liveCount()` methods. The `.current` property holds the reactive state and will automatically update whenever the underlying store changes.
+Use the `.liveAll()`, `.liveGet()`, `.liveCount()`, or `.liveWhere()` methods. The `.current` property holds the reactive state and will automatically update whenever the underlying store changes.
 
 ```html
 <!-- src/routes/+page.svelte -->
@@ -130,56 +136,78 @@ Use the `.liveAll()`, `.liveGet()`, or `.liveCount()` methods. The `.current` pr
 
 For a complete interactive API reference, visit [idb.svelte-apps.me/docs](https://idb.svelte-apps.me/docs).
 
-### `createReactiveDB(config)`
+### `createDB(config)` and `createReactiveDB(config)`
 
-Creates and provisions an IndexedDB instance. Returns an object where each store is available as a property.
+`createDB` (from `svelte-idb`) is the core, framework-agnostic factory. `createReactiveDB` (from `svelte-idb/svelte`) wraps it and adds live queries. Both take the same `DatabaseConfig` and return an object where each store is available as a property.
 
 **Configuration Options:**
 
 - `name` (string): The database name. Must be unique per origin.
 - `version` (number): The schema version. Increment this whenever you change the `stores` object.
-- `stores` (object): Map of store names to their definitions (`keyPath`, `autoIncrement`).
+- `stores` (object): Map of store names to their definitions (`keyPath`, `autoIncrement`, `indexes`, `hooks`).
 - `ssr` (string | function): How to handle SSR. Defaults to `'noop'`. Can be `'throw'` or a custom handler function.
+- `onUpgrade` (function): Custom migration callback for schema upgrades.
+- `onBlocked` (function): Called when another tab blocks a version change.
+- `debug` (boolean): Logs operations to the console. Defaults to `false`.
+- `crossTab` (boolean): Broadcasts change notifications to other same-origin tabs. Defaults to `true` when `BroadcastChannel` exists.
+
+**Database Methods (on both `createDB` and `createReactiveDB`):**
+
+| Method                                          | Description                                                    | Return Type                 |
+| :---------------------------------------------- | :------------------------------------------------------------- | :-------------------------- |
+| **`getRawDB()`**                                | Access the underlying `IDBDatabase` promise.                   | `Promise<IDBDatabase>`      |
+| **`close()`**                                   | Close the database connection and cross-tab channel.           | `Promise<void>`             |
+| **`transaction(mode, storeNames, cb)`**         | Run an atomic multi-store transaction with automatic rollback. | `Promise<R>`                |
+| **`export()`**                                  | Read every schema store into plain arrays of records.          | `Promise<ExportedDatabase>` |
+| **`import(data, options?)`**                    | Import records per store. `merge` defaults to `true`.          | `Promise<void>`             |
+| **`liveQuery(fn, storeNames)`** (reactive only) | Create a custom live query across multiple stores.             | `ILiveQuery<T>`             |
 
 ### Reactive Store Methods (`db.storeName.*`)
 
-These methods return a `LiveQuery` object containing reactive `$state` fields: `current`, `loading`, and `error`.
+These methods return an `ILiveQuery` object containing reactive `$state` fields: `current`, `loading`, `error`, and `lastUpdatedAt` (milliseconds of the last successful query, `0` on SSR).
 
-| Method             | Description                                            | Return Type                 |
-| :----------------- | :----------------------------------------------------- | :-------------------------- |
-| **`liveAll()`**    | Reactively lists all records in the store.             | `LiveQuery<T[]>`            |
-| **`liveGet(key)`** | Reactively fetches a single record by its primary key. | `LiveQuery<T \| undefined>` |
-| **`liveCount()`**  | Reactively tracks the total number of records.         | `LiveQuery<number>`         |
+| Method                     | Description                                                         | Return Type                  |
+| :------------------------- | :------------------------------------------------------------------ | :--------------------------- |
+| **`liveAll()`**            | Reactively lists all records in the store.                          | `ILiveQuery<T[]>`            |
+| **`liveGet(key)`**         | Reactively fetches a single record by its primary key.              | `ILiveQuery<T \| undefined>` |
+| **`liveCount()`**          | Reactively tracks the total number of records.                      | `ILiveQuery<number>`         |
+| **`liveWhere(indexName)`** | Chain index filters, then call `toArray()`, `first()`, or `count()` | `ILiveQueryBuilder<T>`       |
 
 ### Standard Store Methods (`db.storeName.*`)
 
-All standard mutations automatically notify active LiveQueries to trigger Svelte updates. They return Promises.
+All standard mutations automatically notify active LiveQueries to trigger Svelte updates. They return Promises. Store configs may also define synchronous `hooks` (`beforeAdd`, `afterAdd`, `beforePut`, `afterPut`, `beforeDelete`, `afterDelete`). A `beforeAdd` or `beforePut` hook that returns a value replaces the record that gets stored.
 
-| Method            | Description                                            |
-| :---------------- | :----------------------------------------------------- |
-| **`add(value)`**  | Inserts a new record. Fails if the key already exists. |
-| **`put(value)`**  | Inserts or updates a record (upsert).                  |
-| **`delete(key)`** | Removes a record by primary key.                       |
-| **`clear()`**     | Removes all records from the store.                    |
-| **`get(key)`**    | Fetches a single record (non-reactive).                |
-| **`getAll()`**    | Fetches all records (non-reactive).                    |
-| **`where(index)`** | Starts an indexed query builder (non-reactive MVP).   |
+| Method                                      | Description                                            | Return Type               |
+| :------------------------------------------ | :----------------------------------------------------- | :------------------------ |
+| **`add(value)`**                            | Inserts a new record. Fails if the key already exists. | `Promise<IDBValidKey>`    |
+| **`put(value)`**                            | Inserts or updates a record (upsert).                  | `Promise<IDBValidKey>`    |
+| **`addMany(values)`**                       | Inserts multiple records in one atomic transaction.    | `Promise<IDBValidKey[]>`  |
+| **`putMany(values)`**                       | Upserts multiple records in one atomic transaction.    | `Promise<IDBValidKey[]>`  |
+| **`delete(key)`**                           | Removes a record by primary key.                       | `Promise<void>`           |
+| **`deleteMany(keys)`**                      | Removes multiple records in one atomic transaction.    | `Promise<void>`           |
+| **`clear()`**                               | Removes all records from the store.                    | `Promise<void>`           |
+| **`get(key)`**                              | Fetches a single record (non-reactive).                | `Promise<T \| undefined>` |
+| **`getAll()`**                              | Fetches all records (non-reactive).                    | `Promise<T[]>`            |
+| **`getAllFromIndex(name, query?, count?)`** | Queries records via a secondary index.                 | `Promise<T[]>`            |
+| **`where(indexName)`**                      | Starts a chainable index query builder.                | `IQueryBuilder<T>`        |
 
 ### Query Builder Methods (`db.storeName.where(indexName).*`)
 
-The current query builder is a core-only MVP for secondary index reads.
+Works on core stores and reactive stores. Every chain method returns a new builder.
 
-| Method                    | Description                                              |
-| :------------------------ | :------------------------------------------------------- |
-| **`equals(value)`**       | Matches records with an exact index value.               |
-| **`between(a, b)`**       | Matches records within an inclusive range by default.    |
-| **`above(value)`**        | Matches records strictly greater than the value.         |
-| **`aboveOrEqual(value)`** | Matches records greater than or equal to the value.      |
-| **`below(value)`**        | Matches records strictly less than the value.            |
-| **`belowOrEqual(value)`** | Matches records less than or equal to the value.         |
-| **`toArray()`**           | Returns all matching records.                            |
-| **`first()`**             | Returns the first matching record in index order.        |
-| **`count()`**             | Returns the count of matching records.                   |
+| Method                                      | Description                                             |
+| :------------------------------------------ | :------------------------------------------------------ |
+| **`equals(value)`**                         | Matches records with an exact index value.              |
+| **`between(a, b, lowerOpen?, upperOpen?)`** | Matches records within an index range by default.       |
+| **`above(value)`**                          | Matches records strictly greater than the value.        |
+| **`aboveOrEqual(value)`**                   | Matches records greater than or equal to the value.     |
+| **`below(value)`**                          | Matches records strictly less than the value.           |
+| **`belowOrEqual(value)`**                   | Matches records less than or equal to the value.        |
+| **`limit(n)`**                              | Limits records returned by `toArray()`.                 |
+| **`offset(n)`**                             | Skips `n` matching records.                             |
+| **`toArray()`**                             | Returns matching records in index order.                |
+| **`first()`**                               | Returns the first matching record after `offset`.       |
+| **`count()`**                               | Counts all matching records, ignoring `limit`/`offset`. |
 
 ---
 
@@ -187,31 +215,86 @@ The current query builder is a core-only MVP for secondary index reads.
 
 ### Secondary Indexes
 
-You can define secondary indexes in your schema to enable querying by properties other than the primary key.
+You can define secondary indexes in your schema to enable querying by properties other than the primary key. Reactive indexed queries work through `liveWhere(index)` and return an `ILiveQuery` that updates when the store changes.
 
 ```typescript
 const db = createReactiveDB({
-  name: 'my-app-db',
-  version: 1,
-  stores: {
-    users: {
-      keyPath: 'id',
-      indexes: {
-        byEmail: { keyPath: 'email', unique: true },
-        byAge: { keyPath: 'age' }
-      }
-    }
-  }
+	name: 'my-app-db',
+	version: 1,
+	stores: {
+		users: {
+			keyPath: 'id',
+			indexes: {
+				byEmail: { keyPath: 'email', unique: true },
+				byAge: { keyPath: 'age' }
+			}
+		}
+	}
 });
 
-// Query using the standard async method
+// One-shot async reads
 const adults = await db.users.getAllFromIndex('byAge', IDBKeyRange.lowerBound(18));
-
-// Query using the query builder MVP
 const adultsViaBuilder = await db.users.where('byAge').aboveOrEqual(18).toArray();
+
+// Reactive indexed read
+const liveAdults = db.users.liveWhere('byAge').aboveOrEqual(18).toArray();
 ```
 
-_(Note: Reactive indexed queries are still planned. The current query builder is core-only.)_
+### Transactions
+
+`transaction()` opens one IndexedDB transaction across the named stores. If the callback throws or a request fails, all writes roll back.
+
+```typescript
+await db.transaction('readwrite', ['users', 'posts'], async (tx) => {
+	const user = await tx.users.get(1);
+	await tx.posts.add({ userId: 1, title: 'New Post' });
+});
+```
+
+### Store Hooks
+
+```typescript
+const db = createDB({
+	name: 'my-app-db',
+	version: 1,
+	stores: {
+		users: {
+			keyPath: 'id',
+			autoIncrement: true,
+			hooks: {
+				beforeAdd(user) {
+					return { ...user, createdAt: Date.now() };
+				},
+				afterAdd(key, user) {
+					console.log('Inserted', key, user);
+				}
+			}
+		}
+	}
+});
+```
+
+### Cross-Tab Sync
+
+Cross-tab notifications are enabled by default when `BroadcastChannel` exists. Live queries in other tabs re-query IndexedDB when a store changes. Set `crossTab: false` to opt out.
+
+```typescript
+const db = createReactiveDB({
+	name: 'my-app-db',
+	version: 1,
+	crossTab: false,
+	stores: { todos: { keyPath: 'id', autoIncrement: true } }
+});
+```
+
+### Export & Import
+
+`export()` returns plain arrays keyed by store name. `import()` merges with existing rows by default, or clears each store first with `{ merge: false }`. Each store uses its own transaction, so import is not atomic across stores.
+
+```typescript
+const backup = await db.export();
+await db.import(backup, { merge: false });
+```
 
 ### SSR Safety
 
@@ -219,18 +302,21 @@ Because `svelte-idb` is designed for SvelteKit, rendering on the server (SSR) wi
 
 - `liveAll().current` will cleanly return an empty array `[]` on the server.
 - `loading` will be `false` during SSR so skeleton loaders aren't triggered server-side.
+- `lastUpdatedAt` is `0` on SSR, and `export()` returns `{}`.
 - Once the component mounts in the browser, the real IndexedDB connection is established and data hydrates automatically.
 
 ---
 
 ## 🧪 Testing
 
-The project uses Vitest Browser Mode with Playwright for real browser IndexedDB coverage.
+The project uses Vitest Browser Mode with Playwright for real browser IndexedDB coverage, plus a Node suite for SSR behavior and a benchmark suite comparing svelte-idb, Dexie, and raw IndexedDB.
 
 ```bash
 bun install
 bunx playwright install chromium
 bun run test:browser
+bun run test:ssr
+bun run bench
 ```
 
 For continuous validation, the CI workflow runs:
@@ -238,17 +324,23 @@ For continuous validation, the CI workflow runs:
 - `bun run check`
 - `bun run package`
 - `bun run test:browser`
+- `bun run test:ssr`
 
 ---
 
-## 🔮 Roadmap
+## ✅ Shipped
 
-- [ ] **Reactive Indexed Queries:** Extend indexed queries into the Svelte reactive layer.
-- [ ] **Advanced Query Builder:** Add richer operators and collection-style pipelines.
-- [ ] **Transactions:** Multi-store atomic operations with auto-rollback.
-- [ ] **Bulk Operations:** `addMany`, `putMany`, and `deleteMany`.
-- [ ] **Cross-tab Sync:** Automatic reactivity across different browser tabs using `BroadcastChannel`.
-- [ ] **Migration Sugar:** Simplified API for adding columns or renaming stores.
+All of the core features below are shipped and tested:
+
+- Reactive indexed queries via `liveWhere(index)` and `ILiveQuery.lastUpdatedAt`.
+- Chainable `where()` queries with range operators, `limit()`, and `offset()`.
+- Multi-store transactions with automatic rollback.
+- Bulk operations (`addMany`, `putMany`, `deleteMany`) and synchronous store hooks.
+- Cross-tab sync with `BroadcastChannel` (enabled by default where supported).
+- `export()` and `import()` for plain-object backups, plus per-store atomic imports.
+- SSR tests in Node and benchmarks against Dexie and raw IndexedDB.
+
+Sync stays separate: optional `svelte-idb-sync` package, in planning, see docs/sync-plan.
 
 ## 📄 License
 

@@ -17,6 +17,22 @@ export interface IndexConfig {
 	multiEntry?: boolean;
 }
 
+/** Synchronous hooks for intercepting store mutations. */
+export interface StoreHooks<T> {
+	/** Called before add; return a value to replace what gets stored. */
+	beforeAdd?: (value: T) => T | void;
+	/** Called after add succeeds. */
+	afterAdd?: (key: IDBValidKey, value: T) => void;
+	/** Called before put; return a value to replace what gets stored. */
+	beforePut?: (value: T) => T | void;
+	/** Called after put succeeds. */
+	afterPut?: (key: IDBValidKey, value: T) => void;
+	/** Called before delete. */
+	beforeDelete?: (key: IDBValidKey) => void;
+	/** Called after delete succeeds. */
+	afterDelete?: (key: IDBValidKey) => void;
+}
+
 /** Configuration for a single object store. */
 export interface StoreConfig {
 	/** Property name used as the primary key. */
@@ -25,6 +41,8 @@ export interface StoreConfig {
 	autoIncrement?: boolean;
 	/** Secondary indexes for querying. */
 	indexes?: Record<string, IndexConfig>;
+	/** Per-store mutation hooks (synchronous to avoid transaction auto-commit). */
+	hooks?: StoreHooks<Record<string, unknown>>;
 }
 
 /** A schema is a map of store names to their configurations. */
@@ -56,6 +74,8 @@ export interface DatabaseConfig<TSchema extends DBSchema> {
 	onBlocked?: () => void;
 	/** Debug mode — logs all operations to console. */
 	debug?: boolean;
+	/** Broadcast cross-tab change notifications (default true when BroadcastChannel exists). */
+	crossTab?: boolean;
 }
 
 // ─── Change Notification Types ────────────────────────────────
@@ -86,6 +106,10 @@ export interface IQueryBuilder<T> {
 	aboveOrEqual(value: IDBValidKey): IQueryBuilder<T>;
 	below(value: IDBValidKey): IQueryBuilder<T>;
 	belowOrEqual(value: IDBValidKey): IQueryBuilder<T>;
+	/** Limit the number of records returned by toArray(). */
+	limit(n: number): IQueryBuilder<T>;
+	/** Skip n records before returning results. */
+	offset(n: number): IQueryBuilder<T>;
 	toArray(): Promise<T[]>;
 	first(): Promise<T | undefined>;
 	count(): Promise<number>;
@@ -96,6 +120,10 @@ export interface IStore<T> {
 	readonly storeName: string;
 	add(value: T): Promise<IDBValidKey>;
 	put(value: T): Promise<IDBValidKey>;
+	/** Insert multiple records in one atomic readwrite transaction. */
+	addMany(values: T[]): Promise<IDBValidKey[]>;
+	/** Upsert multiple records in one atomic readwrite transaction. */
+	putMany(values: T[]): Promise<IDBValidKey[]>;
 	get(key: IDBValidKey): Promise<T | undefined>;
 	getAll(): Promise<T[]>;
 	getAllFromIndex(
@@ -105,9 +133,30 @@ export interface IStore<T> {
 	): Promise<T[]>;
 	where(indexName: string): IQueryBuilder<T>;
 	delete(key: IDBValidKey): Promise<void>;
+	/** Delete multiple records in one atomic readwrite transaction. */
+	deleteMany(keys: IDBValidKey[]): Promise<void>;
 	clear(): Promise<void>;
 	count(): Promise<number>;
 }
+
+// ─── Transaction & Import/Export Types ────────────────────────
+
+/** Serialized records for every store in a database. */
+export type ExportedDatabase = Record<string, unknown[]>;
+
+/** Options passed to `db.import()`. */
+export interface ImportOptions {
+	/** Merge with existing records (default true); false clears each store first. */
+	merge?: boolean;
+}
+
+/** Transaction-scoped stores mapped to the requested store names. */
+export type TransactionStores<
+	TSchema extends DBSchema,
+	K extends Extract<keyof TSchema, string>
+> = {
+	[P in K]: IStore<Record<string, unknown>>;
+};
 
 // ─── Database Interface ───────────────────────────────────────
 
@@ -119,6 +168,19 @@ export type Database<TSchema extends DBSchema> = {
 	getRawDB(): Promise<IDBDatabase>;
 	/** Close the database connection. */
 	close(): Promise<void>;
+	/**
+	 * Run a multi-store transaction; rolls back if the callback rejects or a request fails.
+	 * Keep awaits inside the callback IDB-only or the tx may commit early.
+	 */
+	transaction<K extends Extract<keyof TSchema, string>, R>(
+		mode: IDBTransactionMode,
+		storeNames: K | K[],
+		callback: (tx: TransactionStores<TSchema, K>) => R | Promise<R>
+	): Promise<R>;
+	/** Export all schema stores as plain arrays of records. */
+	export(): Promise<ExportedDatabase>;
+	/** Import records per store. Each store uses its own transaction (not atomic across stores). */
+	import(data: ExportedDatabase, options?: ImportOptions): Promise<void>;
 };
 
 // ─── Utility Types ────────────────────────────────────────────
@@ -140,6 +202,8 @@ export interface ILiveQuery<T> {
 	readonly loading: boolean;
 	/** The last error, if any. */
 	readonly error: Error | null;
+	/** Timestamp (ms) of the last successful query; 0 before first success or on SSR. */
+	readonly lastUpdatedAt: number;
 	/** Manually trigger a re-query. */
 	refresh(): Promise<void>;
 	/** Stop observing changes (cleanup). */

@@ -12,10 +12,10 @@
 		CardTitle,
 		CardDescription
 	} from '$ui/components/ui/card/index.js';
-	import { Separator } from '$ui/components/ui/separator/index.js';
 	import { Tabs, TabsContent, TabsList, TabsTrigger } from '$ui/components/ui/tabs/index.js';
 	import CodeBlockShiki from 'shiki-block-svelte';
 	import { cn } from '$ui/utils.js';
+	import { onDestroy } from 'svelte';
 	import { slide, scale, fade } from 'svelte/transition';
 	import {
 		Zap,
@@ -23,7 +23,6 @@
 		Sparkles,
 		Braces,
 		Trash2,
-		CircleX,
 		Heart,
 		ExternalLink,
 		BookOpen,
@@ -34,9 +33,7 @@
 		RefreshCw,
 		Eye,
 		Search,
-		PenTool,
 		Pin,
-		PinOff,
 		LayoutGrid,
 		Pencil,
 		Save,
@@ -57,7 +54,6 @@
 	const db = createReactiveDB({
 		name: 'svelte-idb-demo-notes',
 		version: 1,
-		debug: true,
 		stores: {
 			notes: {
 				keyPath: 'id',
@@ -67,7 +63,11 @@
 	});
 
 	const notes = db.notes.liveAll() as unknown as ILiveQuery<Note[]>;
-	const totalCount = db.notes.liveCount();
+
+	onDestroy(() => {
+		notes.destroy();
+		void db.close();
+	});
 
 	// App State
 	let searchQuery = $state('');
@@ -143,8 +143,15 @@
 	let editingNote = $state<Note | null>(null);
 	let editTitle = $state('');
 	let editContent = $state('');
+	let returnFocusTo: HTMLElement | null = null;
+	let editTitleInput = $state<HTMLInputElement | null>(null);
+	let modalEl = $state<HTMLElement | null>(null);
 
 	function openEdit(note: Note) {
+		returnFocusTo =
+			typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+				? document.activeElement
+				: null;
 		editingNote = note;
 		editTitle = note.title;
 		editContent = note.content;
@@ -154,6 +161,42 @@
 		editingNote = null;
 		editTitle = '';
 		editContent = '';
+		const opener = returnFocusTo;
+		returnFocusTo = null;
+		opener?.focus();
+	}
+
+	// Autofocus the title field when the modal opens.
+	$effect(() => {
+		if (editingNote && editTitleInput) {
+			editTitleInput.focus();
+		}
+	});
+
+	// Keep Tab focus inside the modal.
+	function handleModalKeydown(event: KeyboardEvent) {
+		if (event.key !== 'Tab' || !modalEl) return;
+		const focusable = Array.from(
+			modalEl.querySelectorAll<HTMLElement>(
+				'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+			)
+		).filter((el) => el.offsetParent !== null || el === document.activeElement);
+		if (focusable.length === 0) return;
+		const first = focusable[0];
+		const last = focusable[focusable.length - 1];
+		if (event.shiftKey && document.activeElement === first) {
+			event.preventDefault();
+			last.focus();
+		} else if (!event.shiftKey && document.activeElement === last) {
+			event.preventDefault();
+			first.focus();
+		}
+	}
+
+	function handleWindowKeydown(event: KeyboardEvent) {
+		if (event.key === 'Escape' && editingNote) {
+			cancelEdit();
+		}
 	}
 
 	async function saveEdit() {
@@ -171,42 +214,46 @@
 	}
 
 	let copied = $state(false);
-	function copyInstall() {
-		navigator.clipboard.writeText('npm i svelte-idb');
-		copied = true;
-		setTimeout(() => (copied = false), 2000);
+	async function copyInstall() {
+		try {
+			await navigator.clipboard.writeText('npm i svelte-idb');
+			copied = true;
+			setTimeout(() => (copied = false), 2000);
+		} catch {
+			copied = false;
+		}
 	}
 
 	const features = [
 		{
 			icon: Zap,
-			title: 'Zero Dependencies',
-			description: 'Lightweight and fast. No external runtime libraries required.'
+			title: 'Transactions',
+			description: 'Atomic multi-store writes with automatic rollback on failure.'
 		},
 		{
 			icon: ShieldCheck,
-			title: 'SSR Safe',
-			description: 'Works seamlessly with SvelteKit server-side rendering out of the box.'
+			title: 'SSR-safe runes core',
+			description: 'Built on $state and $derived with safe defaults during SvelteKit SSR.'
 		},
 		{
 			icon: Sparkles,
-			title: 'Svelte 5 Runes',
-			description: 'Native reactivity using $state and $effect under the hood.'
+			title: 'Reactive indexed queries',
+			description: 'liveWhere(index) keeps filtered and range-queried results up to date.'
 		},
 		{
 			icon: Braces,
-			title: 'Fully Typed',
-			description: 'Complete TypeScript support with generic schema inference.'
+			title: 'Bulk ops + hooks',
+			description: 'addMany, putMany and deleteMany plus synchronous before/after hooks.'
 		},
 		{
 			icon: RefreshCw,
-			title: 'Live Queries',
-			description: 'Auto-updating queries with microtask batching for performance.'
+			title: 'Cross-tab sync',
+			description: 'BroadcastChannel notifications keep same-origin tabs in sync.'
 		},
 		{
 			icon: Database,
-			title: 'Schema Migrations',
-			description: 'Declarative schema with versioned upgrades and custom migrations.'
+			title: 'Export / import',
+			description: 'Read all stores into plain objects and restore with merge or replace.'
 		}
 	];
 
@@ -216,16 +263,22 @@ const db = createReactiveDB({
   name: 'my-app',
   version: 1,
   stores: {
-    todos: { keyPath: 'id', autoIncrement: true }
+    todos: {
+      keyPath: 'id',
+      autoIncrement: true,
+      indexes: { byDone: { keyPath: 'done' } }
+    }
   }
 });
 
 // Live queries — auto-update on mutations
 const todos = db.todos.liveAll();
-const count = db.todos.liveCount();
+const open = db.todos.liveWhere('byDone').equals(false).toArray();
 
-await db.todos.add({ text: 'Hello', done: false });
-// todos.current & count.current update automatically!`;
+await db.transaction('readwrite', ['todos'], async (tx) => {
+  await tx.todos.add({ text: 'Hello', done: false });
+});
+// todos.current & open.current update automatically!`;
 
 	const codeCore = `import { createDB } from 'svelte-idb';
 
@@ -244,6 +297,10 @@ const db = createDB({
 });
 
 await db.users.add({ name: 'Alice', email: 'alice@example.com' });
+const keys = await db.users.addMany([
+  { name: 'Bob', email: 'bob@example.com' },
+  { name: 'Cara', email: 'cara@example.com' }
+]);
 const user = await db.users.get(1);
 const all = await db.users.getAll();`;
 
@@ -253,7 +310,6 @@ const all = await db.users.getAll();`;
 const db = createReactiveDB({
   name: 'blog',
   version: 2,
-  debug: true,
   stores: {
     posts: {
       keyPath: 'id',
@@ -311,6 +367,8 @@ const db = createReactiveDB({
 	/>
 </svelte:head>
 
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <main class="mx-auto max-w-6xl px-6 py-16">
 	<!-- ═══ HERO ═══ -->
 	<header class="mb-24 flex flex-col items-center gap-5 text-center">
@@ -327,9 +385,7 @@ const db = createReactiveDB({
 			/>
 		</div>
 
-		<h1
-			class="max-w-3xl bg-linear-to-br from-slate-100 via-sky-400 to-purple-500 bg-clip-text text-6xl font-bold tracking-tight text-transparent md:text-7xl"
-		>
+		<h1 class="max-w-3xl text-6xl font-bold tracking-tight text-slate-50 md:text-7xl">
 			svelte-idb
 		</h1>
 		<p class="max-w-2xl text-xl leading-relaxed text-slate-400">
@@ -339,23 +395,26 @@ const db = createReactiveDB({
 		</p>
 
 		<div class="mt-6 flex flex-wrap items-center justify-center gap-3">
-			<a href="/docs/installation">
-				<Button size="lg" class="gap-2 bg-sky-500 text-slate-950 hover:bg-sky-400">
-					<BookOpen size={18} />
-					Documentation
-					<ArrowRight size={16} />
-				</Button>
-			</a>
-			<a href="https://github.com/Michael-Obele/svelte-idb" target="_blank" rel="noopener">
-				<Button
-					variant="outline"
-					size="lg"
-					class="gap-2 border-slate-700 text-slate-200 hover:border-slate-500 hover:bg-slate-800"
-				>
-					<ExternalLink size={18} />
-					GitHub
-				</Button>
-			</a>
+			<Button
+				href="/docs/installation"
+				size="lg"
+				class="gap-2 bg-sky-500 text-slate-950 hover:bg-sky-400"
+			>
+				<BookOpen size={18} />
+				Documentation
+				<ArrowRight size={16} />
+			</Button>
+			<Button
+				href="https://github.com/Michael-Obele/svelte-idb"
+				target="_blank"
+				rel="noopener"
+				variant="outline"
+				size="lg"
+				class="gap-2 border-slate-700 text-slate-200 hover:border-slate-500 hover:bg-slate-800"
+			>
+				<ExternalLink size={18} />
+				GitHub
+			</Button>
 			<Button
 				variant="secondary"
 				size="lg"
@@ -482,12 +541,10 @@ const db = createReactiveDB({
 		</Tabs>
 
 		<div class="mt-6 text-center">
-			<a href="/docs/quick-start">
-				<Button variant="link" class="gap-2 text-sky-400 hover:text-sky-300">
-					See full examples in the docs
-					<ArrowRight size={14} />
-				</Button>
-			</a>
+			<Button href="/docs/quick-start" variant="link" class="gap-2 text-sky-400 hover:text-sky-300">
+				See full examples in the docs
+				<ArrowRight size={14} />
+			</Button>
 		</div>
 	</section>
 
@@ -538,6 +595,7 @@ const db = createReactiveDB({
 						<Search class="absolute top-1/2 left-2.5 -translate-y-1/2 text-slate-500" size={14} />
 						<Input
 							type="text"
+							aria-label="Search notes"
 							placeholder="Search..."
 							bind:value={searchQuery}
 							class="h-8 rounded-md border-slate-800 bg-slate-900 pl-8 text-xs text-slate-300 placeholder:text-slate-600 focus:border-sky-500/40 focus:ring-sky-500/20"
@@ -577,6 +635,7 @@ const db = createReactiveDB({
 							{#if isFocused || newTitle || newContent}
 								<input
 									type="text"
+									aria-label="Note title"
 									bind:value={newTitle}
 									placeholder="Title"
 									class="w-full bg-transparent px-4 py-3 text-base font-medium text-slate-200 placeholder:text-slate-600 focus:outline-none"
@@ -585,6 +644,7 @@ const db = createReactiveDB({
 							{/if}
 
 							<textarea
+								aria-label="Note content"
 								bind:value={newContent}
 								placeholder={isFocused ? 'Take a note...' : ''}
 								rows={isFocused ? 3 : 1}
@@ -608,6 +668,8 @@ const db = createReactiveDB({
 											{#each colors as color (color.value)}
 												<button
 													type="button"
+													aria-label="{color.label} color"
+													aria-pressed={selectedColor === color.value}
 													class={cn(
 														'group flex h-6 w-6 items-center justify-center rounded-full transition-all hover:scale-110',
 														selectedColor === color.value &&
@@ -670,7 +732,7 @@ const db = createReactiveDB({
 				<!-- ─── Notes Grid ─── -->
 				{#if notes.loading}
 					<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-						{#each Array(6) as _}
+						{#each Array(6) as _, i (i)}
 							<div
 								class="h-40 animate-pulse rounded-xl border border-slate-800 bg-slate-800/20"
 							></div>
@@ -718,8 +780,13 @@ const db = createReactiveDB({
 											{#if note.title}
 												<!-- Search Highlighting -->
 												{#if searchQuery}
-													{@const parts = note.title.split(new RegExp(`(${searchQuery})`, 'gi'))}
-													{#each parts as part}
+													{@const parts = note.title.split(
+														new RegExp(
+															`(${searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`,
+															'gi'
+														)
+													)}
+													{#each parts as part, i (i)}
 														{#if part.toLowerCase() === searchQuery.toLowerCase()}
 															<span class="rounded-[2px] bg-yellow-500/20 text-yellow-200"
 																>{part}</span
@@ -736,11 +803,15 @@ const db = createReactiveDB({
 											{/if}
 										</h4>
 
-										<!-- Actions (Visible on Hover) -->
+										<!-- Actions (visible on touch, hover, and keyboard focus) -->
 										<div
-											class="-mt-1 -mr-2 flex items-center opacity-0 transition-opacity group-hover:opacity-100"
+											class="-mt-1 -mr-2 flex items-center opacity-70 transition-opacity focus-within:opacity-100 lg:opacity-0 lg:group-hover:opacity-100 lg:focus-within:opacity-100"
 										>
 											<button
+												type="button"
+												aria-label="{note.pinned ? 'Unpin note' : 'Pin note'}{note.title
+													? `: ${note.title}`
+													: ''}"
 												class={cn(
 													'rounded-md p-1.5 transition-colors',
 													note.pinned
@@ -753,6 +824,8 @@ const db = createReactiveDB({
 												<Pin size={13} class={note.pinned ? 'fill-current' : ''} />
 											</button>
 											<button
+												type="button"
+												aria-label="Edit note{note.title ? `: ${note.title}` : ''}"
 												class="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-800 hover:text-slate-300"
 												onclick={() => openEdit(note)}
 												title="Edit"
@@ -760,6 +833,8 @@ const db = createReactiveDB({
 												<Pencil size={13} />
 											</button>
 											<button
+												type="button"
+												aria-label="Delete note{note.title ? `: ${note.title}` : ''}"
 												class="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-red-500/10 hover:text-red-400"
 												onclick={() => deleteNote(note.id!)}
 												title="Delete"
@@ -771,8 +846,10 @@ const db = createReactiveDB({
 
 									<p class="text-xs leading-relaxed whitespace-pre-wrap text-slate-400">
 										{#if searchQuery && note.content}
-											{@const parts = note.content.split(new RegExp(`(${searchQuery})`, 'gi'))}
-											{#each parts as part}
+											{@const parts = note.content.split(
+												new RegExp(`(${searchQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi')
+											)}
+											{#each parts as part, i (i)}
 												{#if part.toLowerCase() === searchQuery.toLowerCase()}
 													<span class="rounded-[2px] bg-yellow-500/20 text-yellow-200">{part}</span>
 												{:else}
@@ -809,6 +886,8 @@ const db = createReactiveDB({
 			{#if (notes.current || []).length > 0}
 				<div class="flex justify-end border-t border-slate-800 bg-slate-950/60 px-4 py-2">
 					<button
+						type="button"
+						aria-label="Clear all notes"
 						class="flex items-center gap-1.5 text-[10px] font-medium text-slate-600 opacity-60 transition-colors hover:text-red-400 hover:opacity-100"
 						onclick={clearAll}
 					>
@@ -829,22 +908,23 @@ const db = createReactiveDB({
 			Read the docs, explore examples, and start building with svelte-idb.
 		</p>
 		<div class="flex flex-wrap items-center justify-center gap-3">
-			<a href="/docs/installation">
-				<Button size="lg" class="gap-2 bg-sky-500 text-slate-950 hover:bg-sky-400">
-					<BookOpen size={18} />
-					Read the Docs
-				</Button>
-			</a>
-			<a href="/docs/quick-start">
-				<Button
-					variant="outline"
-					size="lg"
-					class="gap-2 border-slate-600 text-slate-200 hover:bg-slate-800"
-				>
-					Quick Start Guide
-					<ArrowRight size={16} />
-				</Button>
-			</a>
+			<Button
+				href="/docs/installation"
+				size="lg"
+				class="gap-2 bg-sky-500 text-slate-950 hover:bg-sky-400"
+			>
+				<BookOpen size={18} />
+				Read the Docs
+			</Button>
+			<Button
+				href="/docs/quick-start"
+				variant="outline"
+				size="lg"
+				class="gap-2 border-slate-600 text-slate-200 hover:bg-slate-800"
+			>
+				Quick Start Guide
+				<ArrowRight size={16} />
+			</Button>
 		</div>
 	</section>
 
@@ -873,14 +953,20 @@ const db = createReactiveDB({
 			transition:fade={{ duration: 200 }}
 		>
 			<div
+				bind:this={modalEl}
+				onkeydown={handleModalKeydown}
 				class="w-full max-w-lg overflow-hidden rounded-xl border border-slate-800 bg-slate-950 shadow-2xl"
 				transition:scale={{ duration: 200, start: 0.95 }}
 				role="dialog"
+				tabindex="-1"
 				aria-modal="true"
+				aria-labelledby="edit-note-title"
 			>
 				<div class="flex items-center justify-between border-b border-slate-800 px-6 py-4">
-					<h3 class="text-lg font-semibold text-slate-200">Edit Note</h3>
+					<h3 id="edit-note-title" class="text-lg font-semibold text-slate-200">Edit Note</h3>
 					<button
+						type="button"
+						aria-label="Close"
 						onclick={cancelEdit}
 						class="rounded-md p-1 text-slate-400 transition-colors hover:bg-slate-800 hover:text-slate-200"
 					>
@@ -893,6 +979,7 @@ const db = createReactiveDB({
 						<label for="edit-title" class="text-sm font-medium text-slate-400">Title</label>
 						<Input
 							id="edit-title"
+							bind:ref={editTitleInput}
 							bind:value={editTitle}
 							placeholder="Note title"
 							class="border-slate-800 bg-slate-900 focus:ring-sky-500/20"

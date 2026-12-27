@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'vitest';
+import { deleteDatabase } from './helpers.ts';
 
 import { createDB } from '../../src/lib/index.ts';
 
@@ -15,16 +16,6 @@ function createCrudDB(name: string) {
 				}
 			}
 		}
-	});
-}
-
-function deleteDatabase(name: string): Promise<void> {
-	return new Promise((resolve, reject) => {
-		const request = indexedDB.deleteDatabase(name);
-
-		request.onsuccess = () => resolve();
-		request.onerror = () => reject(request.error);
-		request.onblocked = () => resolve();
 	});
 }
 

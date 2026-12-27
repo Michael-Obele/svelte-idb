@@ -2,14 +2,51 @@
  * svelte-idb — Store<T>
  *
  * Generic CRUD layer over a single IndexedDB object store.
- * Every mutation notifies the ChangeNotifier for reactive updates.
+ * Every mutation notifies the ChangeNotifier for reactive updates,
+ * or records the store for a single commit-time notification when
+ * bound to a multi-store transaction.
  */
 
-import type { IStore, StoreConfig } from './types.js';
+import type { ChangeEvent, IStore, StoreConfig, StoreHooks } from './types.js';
 import type { ChangeNotifier } from './change-notifier.js';
 import { prepareForInsert } from '../utils/prepare-value.js';
 import { wrapIDBError } from './errors.js';
 import { QueryBuilder } from './query-builder.js';
+
+/**
+ * Shared state for a caller-managed IDBTransaction.
+ * Defers after* hooks until commit so a rollback never reports success.
+ */
+export class TransactionScope {
+	readonly tx: IDBTransaction;
+	private touched = new Set<string>();
+	private deferredHooks: Array<() => void> = [];
+
+	constructor(tx: IDBTransaction) {
+		this.tx = tx;
+	}
+
+	touch(storeName: string): void {
+		this.touched.add(storeName);
+	}
+
+	defer(callback: () => void): void {
+		this.deferredHooks.push(callback);
+	}
+
+	/** Called on tx.oncomplete; fires queued hooks and returns the touched stores. */
+	commit(): string[] {
+		for (const hook of this.deferredHooks) {
+			try {
+				hook();
+			} catch (error) {
+				console.error('[svelte-idb] transaction after* hook failed', error);
+			}
+		}
+		this.deferredHooks.length = 0;
+		return [...this.touched];
+	}
+}
 
 export class Store<T> implements IStore<T> {
 	readonly storeName: string;
@@ -17,19 +54,22 @@ export class Store<T> implements IStore<T> {
 	private notifier: ChangeNotifier;
 	private config: StoreConfig;
 	private debug: boolean;
+	private scope?: TransactionScope;
 
 	constructor(
 		storeName: string,
 		dbPromise: Promise<IDBDatabase>,
 		notifier: ChangeNotifier,
 		config: StoreConfig,
-		debug: boolean = false
+		debug: boolean = false,
+		scope?: TransactionScope
 	) {
 		this.storeName = storeName;
 		this.dbPromise = dbPromise;
 		this.notifier = notifier;
 		this.config = config;
 		this.debug = debug;
+		this.scope = scope;
 	}
 
 	private log(method: string, ...args: unknown[]): void {
@@ -38,24 +78,39 @@ export class Store<T> implements IStore<T> {
 		}
 	}
 
+	// Schema hooks are untyped; Store<T> casts at the call site.
+	private hooks(): StoreHooks<T> | undefined {
+		return this.config.hooks as StoreHooks<T> | undefined;
+	}
+
+	private notifyMutation(event: ChangeEvent): void {
+		if (this.scope) this.scope.touch(this.storeName);
+		else this.notifier.notify(this.storeName, event);
+	}
+
 	/**
 	 * Insert a new record. Fails if the key already exists.
 	 */
 	async add(value: T): Promise<IDBValidKey> {
 		this.log('add', value);
 		try {
+			const hooks = this.hooks();
+			const effective = (hooks?.beforeAdd?.(value) ?? value) as T;
 			const db = await this.dbPromise;
 			const prepared = prepareForInsert(
-				value,
+				effective,
 				this.config.keyPath,
 				this.config.autoIncrement ?? false
 			);
 
-			const key = await this.request<IDBValidKey>(db, 'readwrite', (store) =>
-				store.add(prepared as unknown as Record<string, unknown>)
+			const key = await this.request<IDBValidKey>(
+				db,
+				'readwrite',
+				(store) => store.add(prepared as unknown as Record<string, unknown>),
+				(result) => hooks?.afterAdd?.(result as IDBValidKey, effective)
 			);
 
-			this.notifier.notify(this.storeName, { type: 'add', key });
+			this.notifyMutation({ type: 'add', key });
 			this.log('add → key', key);
 			return key;
 		} catch (error) {
@@ -69,23 +124,102 @@ export class Store<T> implements IStore<T> {
 	async put(value: T): Promise<IDBValidKey> {
 		this.log('put', value);
 		try {
+			const hooks = this.hooks();
+			const effective = (hooks?.beforePut?.(value) ?? value) as T;
 			const db = await this.dbPromise;
 			const prepared = prepareForInsert(
-				value,
+				effective,
 				this.config.keyPath,
 				this.config.autoIncrement ?? false
 			);
 
-			const key = await this.request<IDBValidKey>(db, 'readwrite', (store) =>
-				store.put(prepared as unknown as Record<string, unknown>)
+			const key = await this.request<IDBValidKey>(
+				db,
+				'readwrite',
+				(store) => store.put(prepared as unknown as Record<string, unknown>),
+				(result) => hooks?.afterPut?.(result as IDBValidKey, effective)
 			);
 
-			this.notifier.notify(this.storeName, { type: 'put', key });
+			this.notifyMutation({ type: 'put', key });
 			this.log('put → key', key);
 			return key;
 		} catch (error) {
 			throw wrapIDBError(error, `${this.storeName}.put`);
 		}
+	}
+
+	/**
+	 * Insert multiple records in one atomic readwrite transaction.
+	 */
+	async addMany(values: T[]): Promise<IDBValidKey[]> {
+		this.log('addMany', values);
+		if (values.length === 0) return [];
+
+		const hooks = this.hooks();
+		const keys = new Array<IDBValidKey>(values.length);
+
+		await this.bulkTransaction(
+			'addMany',
+			values.length,
+			(store, onRequestError, onRequestSuccess, deferHook) => {
+				values.forEach((value, index) => {
+					const effective = (hooks?.beforeAdd?.(value) ?? value) as T;
+					const prepared = prepareForInsert(
+						effective,
+						this.config.keyPath,
+						this.config.autoIncrement ?? false
+					);
+					const request = store.add(prepared as unknown as Record<string, unknown>);
+					request.onsuccess = () => {
+						const key = request.result;
+						keys[index] = key;
+						deferHook(() => hooks?.afterAdd?.(key, effective));
+						onRequestSuccess();
+					};
+					request.onerror = () => onRequestError(request.error);
+				});
+			}
+		);
+
+		this.log('addMany → keys', keys);
+		return keys;
+	}
+
+	/**
+	 * Upsert multiple records in one atomic readwrite transaction.
+	 */
+	async putMany(values: T[]): Promise<IDBValidKey[]> {
+		this.log('putMany', values);
+		if (values.length === 0) return [];
+
+		const hooks = this.hooks();
+		const keys = new Array<IDBValidKey>(values.length);
+
+		await this.bulkTransaction(
+			'putMany',
+			values.length,
+			(store, onRequestError, onRequestSuccess, deferHook) => {
+				values.forEach((value, index) => {
+					const effective = (hooks?.beforePut?.(value) ?? value) as T;
+					const prepared = prepareForInsert(
+						effective,
+						this.config.keyPath,
+						this.config.autoIncrement ?? false
+					);
+					const request = store.put(prepared as unknown as Record<string, unknown>);
+					request.onsuccess = () => {
+						const key = request.result;
+						keys[index] = key;
+						deferHook(() => hooks?.afterPut?.(key, effective));
+						onRequestSuccess();
+					};
+					request.onerror = () => onRequestError(request.error);
+				});
+			}
+		);
+
+		this.log('putMany → keys', keys);
+		return keys;
 	}
 
 	/**
@@ -136,7 +270,15 @@ export class Store<T> implements IStore<T> {
 
 	where(indexName: string): QueryBuilder<T> {
 		this.log('where', indexName);
-		return new QueryBuilder<T>(this.storeName, indexName, this.dbPromise);
+		return new QueryBuilder<T>(
+			this.storeName,
+			indexName,
+			this.dbPromise,
+			undefined,
+			undefined,
+			undefined,
+			this.scope?.tx
+		);
 	}
 
 	/**
@@ -145,12 +287,44 @@ export class Store<T> implements IStore<T> {
 	async delete(key: IDBValidKey): Promise<void> {
 		this.log('delete', key);
 		try {
+			const hooks = this.hooks();
+			hooks?.beforeDelete?.(key);
 			const db = await this.dbPromise;
-			await this.request<undefined>(db, 'readwrite', (store) => store.delete(key));
-			this.notifier.notify(this.storeName, { type: 'delete', key });
+			await this.request<undefined>(
+				db,
+				'readwrite',
+				(store) => store.delete(key),
+				() => hooks?.afterDelete?.(key)
+			);
+			this.notifyMutation({ type: 'delete', key });
 		} catch (error) {
 			throw wrapIDBError(error, `${this.storeName}.delete`);
 		}
+	}
+
+	/**
+	 * Delete multiple records in one atomic readwrite transaction.
+	 */
+	async deleteMany(keys: IDBValidKey[]): Promise<void> {
+		this.log('deleteMany', keys);
+		if (keys.length === 0) return;
+
+		const hooks = this.hooks();
+		await this.bulkTransaction(
+			'deleteMany',
+			keys.length,
+			(store, onRequestError, onRequestSuccess, deferHook) => {
+				keys.forEach((key) => {
+					hooks?.beforeDelete?.(key);
+					const request = store.delete(key);
+					request.onsuccess = () => {
+						deferHook(() => hooks?.afterDelete?.(key));
+						onRequestSuccess();
+					};
+					request.onerror = () => onRequestError(request.error);
+				});
+			}
+		);
 	}
 
 	/**
@@ -161,7 +335,7 @@ export class Store<T> implements IStore<T> {
 		try {
 			const db = await this.dbPromise;
 			await this.request<undefined>(db, 'readwrite', (store) => store.clear());
-			this.notifier.notify(this.storeName, { type: 'clear' });
+			this.notifyMutation({ type: 'clear' });
 		} catch (error) {
 			throw wrapIDBError(error, `${this.storeName}.clear`);
 		}
@@ -181,21 +355,159 @@ export class Store<T> implements IStore<T> {
 	}
 
 	/**
-	 * Low-level helper: open a transaction, perform an operation, return a promise.
+	 * Runs a single-transaction batch; unbound calls resolve on tx.oncomplete so any
+	 * request error rolls back the entire batch. Bound calls share the owner's tx.
+	 */
+	private async bulkTransaction(
+		method: string,
+		count: number,
+		work: (
+			store: IDBObjectStore,
+			onRequestError: (error: unknown) => void,
+			onRequestSuccess: () => void,
+			deferHook: (callback: () => void) => void
+		) => void
+	): Promise<void> {
+		try {
+			const db = await this.dbPromise;
+			if (this.scope) {
+				const scope = this.scope;
+				await new Promise<void>((resolve, reject) => {
+					let succeeded = 0;
+					let failed = false;
+					const onRequestError = (error: unknown) => {
+						if (failed) return;
+						failed = true;
+						try {
+							scope.tx.abort();
+						} catch {
+							// Transaction may already be aborting.
+						}
+						reject(error);
+					};
+					const onRequestSuccess = () => {
+						succeeded += 1;
+						if (succeeded === count) resolve();
+					};
+					try {
+						work(
+							scope.tx.objectStore(this.storeName),
+							onRequestError,
+							onRequestSuccess,
+							(callback) => scope.defer(callback)
+						);
+					} catch (error) {
+						onRequestError(error);
+					}
+				});
+				this.notifyMutation({ type: 'batch' });
+				return;
+			}
+
+			await new Promise<void>((resolve, reject) => {
+				let tx: IDBTransaction;
+				try {
+					tx = db.transaction(this.storeName, 'readwrite');
+				} catch (error) {
+					reject(error);
+					return;
+				}
+
+				let settled = false;
+				const fail = (error: unknown) => {
+					if (settled) return;
+					settled = true;
+					reject(error);
+				};
+				const onRequestError = (error: unknown) => {
+					try {
+						tx.abort();
+					} catch {
+						// Transaction may already be aborting.
+					}
+					fail(error);
+				};
+
+				// Unbound bulk after* hooks wait for commit; an abort drops them.
+				const deferredHooks: Array<() => void> = [];
+				tx.oncomplete = () => {
+					if (settled) return;
+					settled = true;
+					for (const hook of deferredHooks) {
+						try {
+							hook();
+						} catch (error) {
+							console.error('[svelte-idb] transaction after* hook failed', error);
+						}
+					}
+					resolve();
+				};
+				tx.onerror = () => fail(tx.error);
+				tx.onabort = () => fail(tx.error ?? new DOMException('Transaction aborted', 'AbortError'));
+
+				try {
+					work(
+						tx.objectStore(this.storeName),
+						onRequestError,
+						() => {},
+						(callback) => deferredHooks.push(callback)
+					);
+				} catch (error) {
+					// A throwing before* hook aborts before any queued write commits.
+					onRequestError(error);
+				}
+			});
+
+			this.notifyMutation({ type: 'batch' });
+		} catch (error) {
+			throw wrapIDBError(error, `${this.storeName}.${method}`);
+		}
+	}
+
+	/**
+	 * Low-level helper: perform an operation, return a promise.
+	 * Bound stores share the outer transaction and resolve on request success.
 	 */
 	private request<R>(
 		db: IDBDatabase,
 		mode: IDBTransactionMode,
-		operation: (store: IDBObjectStore) => IDBRequest
+		operation: (store: IDBObjectStore) => IDBRequest,
+		afterHook?: (result: R) => void
 	): Promise<R> {
 		return new Promise<R>((resolve, reject) => {
-			const tx = db.transaction(this.storeName, mode);
+			const tx = this.scope ? this.scope.tx : db.transaction(this.storeName, mode);
 			const store = tx.objectStore(this.storeName);
-			const request = operation(store);
+			let request: IDBRequest;
+			try {
+				request = operation(store);
+			} catch (error) {
+				reject(error);
+				return;
+			}
 
-			request.onsuccess = () => resolve(request.result as R);
+			request.onsuccess = () => {
+				const result = request.result as R;
+				if (afterHook) {
+					if (this.scope) this.scope.defer(() => afterHook(result));
+					else {
+						try {
+							afterHook(result);
+						} catch (error) {
+							// A throwing after* hook must not let the write commit.
+							try {
+								tx.abort();
+							} catch {
+								// Transaction may already be aborting.
+							}
+							reject(error);
+							return;
+						}
+					}
+				}
+				resolve(result);
+			};
 			request.onerror = () => reject(request.error);
-			tx.onerror = () => reject(tx.error);
+			if (!this.scope) tx.onerror = () => reject(tx.error);
 		});
 	}
 }

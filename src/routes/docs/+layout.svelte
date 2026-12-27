@@ -31,6 +31,7 @@
 					<Button
 						variant="outline"
 						size="icon"
+						aria-label="Open navigation"
 						class="border-slate-700 bg-slate-900/90 text-slate-300 backdrop-blur-sm"
 						{...props}
 					>

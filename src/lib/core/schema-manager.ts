@@ -7,6 +7,18 @@
 
 import type { DBSchema, StoreConfig, DatabaseConfig } from './types.js';
 
+function keyPathEquals(a: string | string[] | null, b: string | string[]): boolean {
+	if (Array.isArray(a) || Array.isArray(b)) {
+		return (
+			Array.isArray(a) &&
+			Array.isArray(b) &&
+			a.length === b.length &&
+			a.every((part, i) => part === b[i])
+		);
+	}
+	return a === b;
+}
+
 /**
  * Apply the schema definition inside an `onupgradeneeded` handler.
  * Creates or updates object stores and their indexes.
@@ -31,12 +43,16 @@ export function applySchema<TSchema extends DBSchema>(
 			objectStore = transaction.objectStore(storeName);
 		}
 
-		// Create indexes
+		// Create indexes; recreate any whose definition changed since last version.
 		if (storeConfig.indexes) {
 			for (const [indexName, indexConfig] of Object.entries(storeConfig.indexes)) {
-				// Skip if already exists
 				if (objectStore.indexNames.contains(indexName)) {
-					continue;
+					const existing = objectStore.index(indexName);
+					const sameKeyPath = keyPathEquals(existing.keyPath, indexConfig.keyPath);
+					const sameUnique = existing.unique === (indexConfig.unique ?? false);
+					const sameMultiEntry = existing.multiEntry === (indexConfig.multiEntry ?? false);
+					if (sameKeyPath && sameUnique && sameMultiEntry) continue;
+					objectStore.deleteIndex(indexName);
 				}
 
 				objectStore.createIndex(indexName, indexConfig.keyPath, {

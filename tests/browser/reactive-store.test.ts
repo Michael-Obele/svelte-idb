@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'vitest';
+import { deleteDatabase } from './helpers.ts';
 
 import type { ILiveQuery } from '../../src/lib/core/types.ts';
 import { createReactiveDB } from '../../src/lib/svelte/index.ts';
@@ -16,16 +17,6 @@ function createReactiveTestDB(name: string) {
 				}
 			}
 		}
-	});
-}
-
-function deleteDatabase(name: string): Promise<void> {
-	return new Promise((resolve, reject) => {
-		const request = indexedDB.deleteDatabase(name);
-
-		request.onsuccess = () => resolve();
-		request.onerror = () => reject(request.error);
-		request.onblocked = () => resolve();
 	});
 }
 
@@ -88,7 +79,9 @@ describe('reactive store browser behavior', () => {
 		expect(todoCount.current).toBe(1);
 
 		await db.todos.put({ id: key, text: 'Track me', done: true });
-		await expect.poll(() => (singleTodo.current as { done?: boolean } | undefined)?.done).toBe(true);
+		await expect
+			.poll(() => (singleTodo.current as { done?: boolean } | undefined)?.done)
+			.toBe(true);
 
 		await db.todos.delete(key);
 		await expect.poll(() => singleTodo.current).toBeUndefined();

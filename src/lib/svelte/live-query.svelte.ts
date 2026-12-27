@@ -16,10 +16,12 @@ export class LiveQuery<T> implements ILiveQuery<T> {
 	current = $state<T>() as T;
 	loading = $state(true);
 	error = $state<Error | null>(null);
+	lastUpdatedAt = $state<number>(0);
 
 	private queryFn: () => Promise<T>;
 	private unsubscribers: (() => void)[] = [];
 	private destroyed = false;
+	private runCount = 0;
 
 	constructor(
 		queryFn: () => Promise<T>,
@@ -50,31 +52,34 @@ export class LiveQuery<T> implements ILiveQuery<T> {
 
 	private async requery(): Promise<void> {
 		if (this.destroyed) return;
+		// Only the latest run may mutate state; stale runs must not clear loading.
+		const run = ++this.runCount;
 
 		try {
 			this.loading = true;
 			const result = await this.queryFn();
-			if (!this.destroyed) {
-				this.current = result;
-				this.error = null;
-			}
+			if (this.destroyed || run !== this.runCount) return;
+			this.current = result;
+			this.error = null;
+			this.lastUpdatedAt = Date.now();
 		} catch (e) {
-			if (!this.destroyed) {
-				this.error = e instanceof Error ? e : new Error(String(e));
-			}
+			if (this.destroyed || run !== this.runCount) return;
+			this.error = e instanceof Error ? e : new Error(String(e));
 		} finally {
-			if (!this.destroyed) {
+			if (!this.destroyed && run === this.runCount) {
 				this.loading = false;
 			}
 		}
 	}
 
 	async refresh(): Promise<void> {
+		if (!isBrowser()) return;
 		await this.requery();
 	}
 
 	destroy(): void {
 		this.destroyed = true;
+		this.runCount += 1;
 		for (const unsub of this.unsubscribers) {
 			unsub();
 		}

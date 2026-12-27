@@ -74,7 +74,7 @@ bun add svelte-idb`
 			},
 			{
 				heading: 'Requirements',
-				text: 'svelte-idb requires Svelte 5 (runes mode) and works with SvelteKit out of the box. It has zero runtime dependencies.',
+				text: 'svelte-idb requires Svelte 5 (runes mode) and works with SvelteKit out of the box. Svelte is the only peer dependency.',
 				apiTable: [
 					{
 						name: 'Svelte',
@@ -85,7 +85,7 @@ bun add svelte-idb`
 					{
 						name: 'SvelteKit',
 						type: 'Any',
-						description: 'Optional — SSR safety is built-in',
+						description: 'Optional. SSR safety is built-in',
 						required: false
 					},
 					{
@@ -102,10 +102,10 @@ bun add svelte-idb`
 				code: {
 					title: 'imports.ts',
 					language: 'typescript',
-					code: `// Core — framework-agnostic, no Svelte dependency
+					code: `// Core: framework-agnostic, no Svelte dependency
 import { createDB } from 'svelte-idb';
 
-// Reactive — Svelte 5 runes integration
+// Reactive: Svelte 5 runes integration
 import { createReactiveDB } from 'svelte-idb/svelte';`
 				},
 				note: 'Use the reactive entry point for Svelte projects. The core entry point is useful for shared logic or non-Svelte contexts.'
@@ -140,7 +140,7 @@ import { createReactiveDB } from 'svelte-idb/svelte';`
 			},
 			{
 				heading: 'Create a live query',
-				text: 'Live queries automatically update when data changes — no manual refreshing needed.',
+				text: 'Live queries automatically update when data changes. You do not need to refresh them by hand.',
 				code: {
 					title: '+page.svelte',
 					language: 'svelte',
@@ -276,7 +276,7 @@ const allPosts = await db.posts.getAll();`
 			},
 			{
 				heading: 'DatabaseConfig',
-				text: 'The configuration object passed to createDB().',
+				text: 'The configuration object passed to createDB() and createReactiveDB().',
 				apiTable: [
 					{
 						name: 'name',
@@ -287,7 +287,7 @@ const allPosts = await db.posts.getAll();`
 					{
 						name: 'version',
 						type: 'number',
-						description: 'Schema version — increment when changing stores/indexes',
+						description: 'Schema version. Increment when changing stores or indexes',
 						required: true
 					},
 					{
@@ -321,6 +321,13 @@ const allPosts = await db.posts.getAll();`
 						description: 'Enable console logging for all operations',
 						required: false,
 						default: 'false'
+					},
+					{
+						name: 'crossTab',
+						type: 'boolean',
+						description: 'Broadcast change notifications to other same-origin tabs',
+						required: false,
+						default: 'true when BroadcastChannel exists'
 					}
 				]
 			},
@@ -345,6 +352,12 @@ const allPosts = await db.posts.getAll();`
 						name: 'indexes',
 						type: 'Record<string, IndexConfig>',
 						description: 'Secondary indexes for querying',
+						required: false
+					},
+					{
+						name: 'hooks',
+						type: 'StoreHooks<Record<string, unknown>>',
+						description: 'Synchronous before and after hooks for store mutations',
 						required: false
 					}
 				]
@@ -384,7 +397,22 @@ const allPosts = await db.posts.getAll();`
 						type: 'Promise<IDBDatabase>',
 						description: 'Get the underlying native IDBDatabase instance'
 					},
-					{ name: 'close()', type: 'Promise<void>', description: 'Close the database connection' }
+					{ name: 'close()', type: 'Promise<void>', description: 'Close the database connection' },
+					{
+						name: 'transaction(mode, storeNames, callback)',
+						type: 'Promise<R>',
+						description: 'Run an atomic multi-store transaction with rollback on error'
+					},
+					{
+						name: 'export()',
+						type: 'Promise<ExportedDatabase>',
+						description: 'Read every schema store into a plain object of arrays'
+					},
+					{
+						name: 'import(data, options?)',
+						type: 'Promise<void>',
+						description: 'Import records per store, merging or replacing existing rows'
+					}
 				]
 			}
 		]
@@ -392,26 +420,25 @@ const allPosts = await db.posts.getAll();`
 	{
 		slug: 'store-operations',
 		title: 'Store Operations',
-		description:
-			'CRUD operations available on every store: add, put, get, getAll, delete, clear, count.',
+		description: 'CRUD operations, bulk writes, and mutation hooks available on every store.',
 		category: 'Core API',
 		order: 11,
 		sections: [
 			{
 				heading: 'Overview',
-				text: 'Every store in a svelte-idb database implements the IStore<T> interface, providing a complete set of CRUD operations. All operations return Promises and are fully type-safe.'
+				text: 'Every store in a svelte-idb database implements the IStore<T> interface, providing a complete set of CRUD and bulk operations. All operations return Promises and are fully type-safe.'
 			},
 			{
 				heading: 'Caveat: Saving Reactive State',
 				text: 'IndexedDB relies on the structured clone algorithm. Svelte 5 reactive proxies cannot be cloned directly and will throw an IDBDataCloneError. Always snapshot your reactive state before saving it to the database.',
 				code: {
-					title: 'snapshot.ts',
-					language: 'typescript',
-					code: `import { snapshot } from 'svelte/reactivity';
-
-// If 'user' is a reactive $state object:
-const plainUser = snapshot(user);
-await db.users.put(plainUser);`
+					title: 'snapshot.svelte',
+					language: 'svelte',
+					code: `<script lang="ts">
+  // If 'user' is a reactive $state object:
+  const plainUser = $state.snapshot(user);
+  await db.users.put(plainUser);
+</script>`
 				}
 			},
 			{
@@ -420,11 +447,11 @@ await db.users.put(plainUser);`
 				code: {
 					title: 'add.ts',
 					language: 'typescript',
-					code: `// With autoIncrement: true — id is generated
+					code: `// With autoIncrement: true, id is generated
 const key = await db.users.add({ name: 'Alice' });
 console.log(key); // 1
 
-// With autoIncrement: false — key must be in value
+// With autoIncrement: false, key must be in value
 await db.posts.add({ slug: 'hello-world', title: 'Hello' });`
 				}
 			},
@@ -439,6 +466,31 @@ await db.users.put({ id: 1, name: 'Alice Updated' });
 
 // Or insert a new one
 await db.users.put({ name: 'Bob' }); // auto-generates id`
+				}
+			},
+			{
+				heading: 'addMany(values)',
+				text: 'Insert multiple records in one readwrite transaction. If any record fails, the whole batch rolls back. On success it returns the generated keys in input order, and sends one batch notification.',
+				code: {
+					title: 'add-many.ts',
+					language: 'typescript',
+					code: `const keys = await db.users.addMany([
+  { name: 'Alice' },
+  { name: 'Bob' }
+]);
+console.log(keys); // [1, 2]`
+				}
+			},
+			{
+				heading: 'putMany(values)',
+				text: 'Insert or replace multiple records in one readwrite transaction. Like addMany(), it is all-or-nothing and returns the keys in input order.',
+				code: {
+					title: 'put-many.ts',
+					language: 'typescript',
+					code: `const keys = await db.users.putMany([
+  { id: 1, name: 'Alice Updated' },
+  { id: 2, name: 'Bob Updated' }
+]);`
 				}
 			},
 			{
@@ -490,6 +542,15 @@ const filtered = await db.users.getAllFromIndex('byEmail', range);`
 				}
 			},
 			{
+				heading: 'deleteMany(keys)',
+				text: 'Remove multiple records in one readwrite transaction. A failed request rolls back the whole batch, and one batch notification fires after commit.',
+				code: {
+					title: 'delete-many.ts',
+					language: 'typescript',
+					code: `await db.users.deleteMany([1, 2, 3]);`
+				}
+			},
+			{
 				heading: 'clear()',
 				text: 'Remove all records from the store.',
 				code: {
@@ -509,6 +570,68 @@ console.log(\`\${total} users in database\`);`
 				}
 			},
 			{
+				heading: 'Store hooks',
+				text: 'Add a hooks object to a store config to run synchronous code around mutations. A beforeAdd or beforePut hook that returns a value replaces the record that gets stored. Returning nothing keeps the input value. A throwing before hook prevents the write. Hooks must be synchronous so IndexedDB transactions do not auto-commit while waiting.',
+				code: {
+					title: 'hooks.ts',
+					language: 'typescript',
+					code: `const db = createDB({
+  name: 'my-app',
+  version: 1,
+  stores: {
+    users: {
+      keyPath: 'id',
+      autoIncrement: true,
+      hooks: {
+        beforeAdd(user) {
+          return { ...user, createdAt: Date.now() };
+        },
+        afterAdd(key, user) {
+          console.log('Inserted', key, user);
+        },
+        beforeDelete(key) {
+          console.log('Deleting', key);
+        }
+      }
+    }
+  }
+});`
+				},
+				apiTable: [
+					{
+						name: 'beforeAdd(value)',
+						type: '(value: T) => T | void',
+						description: 'Runs before add and addMany. Return a value to replace the record'
+					},
+					{
+						name: 'afterAdd(key, value)',
+						type: '(key: IDBValidKey, value: T) => void',
+						description: 'Runs after an add succeeds'
+					},
+					{
+						name: 'beforePut(value)',
+						type: '(value: T) => T | void',
+						description: 'Runs before put and putMany. Return a value to replace the record'
+					},
+					{
+						name: 'afterPut(key, value)',
+						type: '(key: IDBValidKey, value: T) => void',
+						description: 'Runs after a put succeeds'
+					},
+					{
+						name: 'beforeDelete(key)',
+						type: '(key: IDBValidKey) => void',
+						description: 'Runs before delete and deleteMany'
+					},
+					{
+						name: 'afterDelete(key)',
+						type: '(key: IDBValidKey) => void',
+						description: 'Runs after a delete succeeds'
+					}
+				],
+				note: 'In bulk calls and inside transaction(), after hooks are deferred until the transaction commits, so a rollback never reports success and an aborted batch drops its deferred hooks. For a single unbound write, a throwing after hook aborts that write.'
+			},
+			{
 				heading: 'API Reference',
 				apiTable: [
 					{
@@ -520,6 +643,18 @@ console.log(\`\${total} users in database\`);`
 						name: 'put(value)',
 						type: 'Promise<IDBValidKey>',
 						description: 'Insert or replace a record'
+					},
+					{
+						name: 'addMany(values)',
+						type: 'Promise<IDBValidKey[]>',
+						description:
+							'Insert multiple records in one atomic transaction, returns keys in input order'
+					},
+					{
+						name: 'putMany(values)',
+						type: 'Promise<IDBValidKey[]>',
+						description:
+							'Upsert multiple records in one atomic transaction, returns keys in input order'
 					},
 					{
 						name: 'get(key)',
@@ -538,6 +673,11 @@ console.log(\`\${total} users in database\`);`
 						description: 'Create a chainable index query builder'
 					},
 					{ name: 'delete(key)', type: 'Promise<void>', description: 'Remove a record by key' },
+					{
+						name: 'deleteMany(keys)',
+						type: 'Promise<void>',
+						description: 'Remove multiple records in one atomic transaction'
+					},
 					{ name: 'clear()', type: 'Promise<void>', description: 'Remove all records' },
 					{ name: 'count()', type: 'Promise<number>', description: 'Count total records' }
 				]
@@ -547,7 +687,7 @@ console.log(\`\${total} users in database\`);`
 	{
 		slug: 'query-builder',
 		title: 'Query Builder',
-		description: 'Fluent index filtering with equals, ranges, and counts.',
+		description: 'Fluent index filtering with equals, ranges, limit, and offset.',
 		category: 'Core API',
 		order: 12,
 		sections: [
@@ -564,7 +704,15 @@ console.log(\`\${total} users in database\`);`
 
 const firstAdult = await db.users.where('byAge').aboveOrEqual(18).first();
 
-const totalAdults = await db.users.where('byAge').between(18, 64).count();`
+const totalAdults = await db.users.where('byAge').between(18, 64).count();
+
+// Skip the first 10 matches and take the next 5
+const page = await db.users
+  .where('byAge')
+  .aboveOrEqual(18)
+  .offset(10)
+  .limit(5)
+  .toArray();`
 				}
 			},
 			{
@@ -572,55 +720,128 @@ const totalAdults = await db.users.where('byAge').between(18, 64).count();`
 				apiTable: [
 					{
 						name: 'equals(value)',
-						type: 'QueryBuilder<T>',
+						type: 'IQueryBuilder<T>',
 						description: 'Match a single index value'
 					},
 					{
 						name: 'between(lower, upper, lowerOpen?, upperOpen?)',
-						type: 'QueryBuilder<T>',
+						type: 'IQueryBuilder<T>',
 						description: 'Match values within an index range'
 					},
 					{
 						name: 'above(value)',
-						type: 'QueryBuilder<T>',
+						type: 'IQueryBuilder<T>',
 						description: 'Match values greater than the given value'
 					},
 					{
 						name: 'aboveOrEqual(value)',
-						type: 'QueryBuilder<T>',
+						type: 'IQueryBuilder<T>',
 						description: 'Match values greater than or equal to the given value'
 					},
 					{
 						name: 'below(value)',
-						type: 'QueryBuilder<T>',
+						type: 'IQueryBuilder<T>',
 						description: 'Match values less than the given value'
 					},
 					{
 						name: 'belowOrEqual(value)',
-						type: 'QueryBuilder<T>',
+						type: 'IQueryBuilder<T>',
 						description: 'Match values less than or equal to the given value'
+					},
+					{
+						name: 'limit(n)',
+						type: 'IQueryBuilder<T>',
+						description:
+							'Limit the number of records returned by toArray(). Throws RangeError if n is not a non-negative integer'
+					},
+					{
+						name: 'offset(n)',
+						type: 'IQueryBuilder<T>',
+						description:
+							'Skip n matching records before returning results. Throws RangeError if n is not a non-negative integer'
 					},
 					{
 						name: 'toArray()',
 						type: 'Promise<T[]>',
-						description: 'Resolve all matching records'
+						description: 'Resolve matching records in index order, honoring limit and offset'
 					},
 					{
 						name: 'first()',
 						type: 'Promise<T | undefined>',
-						description: 'Resolve the first matching record'
+						description: 'Resolve the first matching record after offset, ignoring limit'
 					},
 					{
 						name: 'count()',
 						type: 'Promise<number>',
-						description: 'Count the matching records'
+						description: 'Count all matching records. Ignores limit and offset'
 					}
 				]
 			},
 			{
 				heading: 'Notes',
-				text: 'QueryBuilder works on both core stores and reactive stores, since createReactiveDB() forwards the same query API through ReactiveStore.',
-				note: 'Use getAllFromIndex() when you only need a single one-shot index lookup. Use where() when you need reusable filters or range operators.'
+				text: 'QueryBuilder works on both core stores and reactive stores, since createReactiveDB() forwards the same query API through ReactiveStore. Every chain method returns a new builder and leaves the original untouched.',
+				note: 'Use getAllFromIndex() when you only need a single one-shot index lookup. Use where() when you need reusable filters, range operators, limit, or offset. For reactive indexed reads, use liveWhere() instead.'
+			}
+		]
+	},
+	{
+		slug: 'transactions',
+		title: 'Transactions',
+		description: 'Atomic multi-store writes with automatic rollback on error.',
+		category: 'Core API',
+		order: 13,
+		sections: [
+			{
+				heading: 'Usage',
+				text: 'db.transaction() opens one IndexedDB transaction across the store names you list. The callback receives tx-scoped stores keyed by name, and the promise resolves with the callback result after the transaction commits.',
+				code: {
+					title: 'transactions.ts',
+					language: 'typescript',
+					code: `await db.transaction('readwrite', ['users', 'posts'], async (tx) => {
+  const user = await tx.users.get(1);
+  await tx.posts.add({ userId: 1, title: 'New Post' });
+});`
+				}
+			},
+			{
+				heading: 'Rollback semantics',
+				text: 'If the callback throws or rejects, or any queued request fails, the transaction aborts and every write in it is rolled back. The promise rejects with a wrapped IDB error. Passing a store name that is not in your schema throws IDBNotFoundError. On commit, after hooks run and one batch notification fires per touched store.',
+				note: 'A key returned by tx.users.add() resolves on request success, before the outer transaction commits. Use the transaction() promise to know whether the whole batch committed.'
+			},
+			{
+				heading: 'Transaction-scoped stores',
+				text: 'Stores passed to the callback implement IStore<T>, including where(), addMany(), putMany(), and deleteMany(). Their reads and writes share the outer transaction, so await each operation inside the callback to keep the transaction active.',
+				code: {
+					title: 'tx-stores.ts',
+					language: 'typescript',
+					code: `const total = await db.transaction('readwrite', ['users', 'logs'], async (tx) => {
+  const ids = await tx.users.addMany([{ name: 'Alice' }, { name: 'Bob' }]);
+  const admins = await tx.users.where('byRole').equals('admin').toArray();
+  await tx.logs.add({ action: 'seed', count: admins.length });
+  return ids.length;
+});`
+				}
+			},
+			{
+				heading: 'createReactiveDB() variant',
+				text: 'createReactiveDB().transaction() has the same signature, but the tx stores are ReactiveStore instances. Their live* methods throw inside a transaction because the tx dies on commit; use the database-level store for live queries. Commit-time notifications refresh active live queries, and a rolled-back transaction sends no notifications.',
+				apiTable: [
+					{
+						name: 'transaction(mode, storeNames, callback)',
+						type: 'Promise<R>',
+						description:
+							'mode is an IDBTransactionMode, storeNames is one name or an array of names'
+					},
+					{
+						name: 'callback(tx)',
+						type: '(tx) => R | Promise<R>',
+						description: 'Receives IStore instances (or ReactiveStore instances on a reactive DB)'
+					}
+				]
+			},
+			{
+				heading: 'SSR behavior',
+				text: 'On the server, transaction() calls the configured ssr handler and runs the callback with noop stores, then resolves with its return value. With ssr: "throw", it returns a rejected promise before calling the callback. Unknown store names still throw IDBNotFoundError.'
 			}
 		]
 	},
@@ -637,7 +858,7 @@ const totalAdults = await db.users.where('byAge').between(18, 64).count();`
 		sections: [
 			{
 				heading: 'Overview',
-				text: 'createReactiveDB() wraps createDB() and returns a ReactiveDatabase where every store is a ReactiveStore with liveAll(), liveGet(), and liveCount() methods. These live queries use Svelte 5 $state runes under the hood, so your UI updates automatically when data changes.'
+				text: 'createReactiveDB() wraps createDB() and returns a ReactiveDatabase where every store is a ReactiveStore with liveAll(), liveGet(), liveCount(), and liveWhere() methods. These live queries use Svelte 5 $state runes under the hood, so your UI updates automatically when data changes.'
 			},
 			{
 				heading: 'Usage',
@@ -688,6 +909,21 @@ const totalAdults = await db.users.where('byAge').between(18, 64).count();`
 						name: 'liveQuery(fn, stores)',
 						type: 'ILiveQuery<T>',
 						description: 'Create a custom live query across multiple stores'
+					},
+					{
+						name: 'transaction(mode, storeNames, callback)',
+						type: 'Promise<R>',
+						description: 'Run a multi-store transaction with ReactiveStore instances'
+					},
+					{
+						name: 'export()',
+						type: 'Promise<ExportedDatabase>',
+						description: 'Read every schema store into a plain object of arrays'
+					},
+					{
+						name: 'import(data, options?)',
+						type: 'Promise<void>',
+						description: 'Import records per store'
 					}
 				]
 			},
@@ -735,7 +971,7 @@ const totalAdults = await db.users.where('byAge').between(18, 64).count();`
 		sections: [
 			{
 				heading: 'How it works',
-				text: 'LiveQuery<T> is a class that wraps an async query function and automatically re-executes it whenever the underlying store data changes. It uses Svelte 5 $state runes internally, so any component reading .current will re-render when the data updates. The ChangeNotifier system uses microtask batching, so multiple rapid mutations result in a single re-query.'
+				text: 'LiveQuery<T> is a class that wraps an async query function and automatically re-executes it whenever the underlying store data changes. It uses Svelte 5 $state runes internally, so any component reading .current will re-render when the data updates. The ChangeNotifier system uses microtask batching, so mutations started synchronously in the same turn coalesce into a single re-query.'
 			},
 			{
 				heading: 'Properties',
@@ -750,8 +986,15 @@ const totalAdults = await db.users.where('byAge').between(18, 64).count();`
 						name: 'error',
 						type: 'Error | null',
 						description: 'The last error, or null if successful'
+					},
+					{
+						name: 'lastUpdatedAt',
+						type: 'number',
+						description:
+							'Timestamp in ms of the last successful query. 0 before the first success and on SSR'
 					}
-				]
+				],
+				note: 'lastUpdatedAt uses Date.now(), so two successes within the same millisecond share a timestamp.'
 			},
 			{
 				heading: 'Methods',
@@ -792,12 +1035,12 @@ const totalAdults = await db.users.where('byAge').between(18, 64).count();`
 			},
 			{
 				heading: 'Reactive store methods',
-				text: 'ReactiveStore provides three convenience methods that return LiveQuery instances.',
+				text: 'ReactiveStore provides convenience methods that return LiveQuery instances, including liveWhere() for indexed reads.',
 				apiTable: [
 					{
 						name: 'liveAll()',
 						type: 'ILiveQuery<T[]>',
-						description: 'Live query for all records — updates on any mutation'
+						description: 'Live query for all records. Updates on any mutation'
 					},
 					{
 						name: 'liveGet(key)',
@@ -808,8 +1051,113 @@ const totalAdults = await db.users.where('byAge').between(18, 64).count();`
 						name: 'liveCount()',
 						type: 'ILiveQuery<number>',
 						description: 'Live count of records in the store'
+					},
+					{
+						name: 'liveWhere(indexName)',
+						type: 'ILiveQueryBuilder<T>',
+						description:
+							'Chain index filters, then call toArray(), first(), or count() for live results'
 					}
 				]
+			}
+		]
+	},
+	{
+		slug: 'reactive-queries',
+		title: 'Reactive Indexed Queries',
+		description: 'Live index filters with liveWhere() and lastUpdatedAt timestamps.',
+		category: 'Reactive Layer',
+		order: 22,
+		sections: [
+			{
+				heading: 'liveWhere(indexName)',
+				text: 'liveWhere() returns an immutable ILiveQueryBuilder<T> that mirrors the core query builder. Chain equals, between, above, aboveOrEqual, below, belowOrEqual, limit, and offset, then call toArray(), first(), or count() to get an ILiveQuery that re-runs when the store changes.',
+				code: {
+					title: 'live-where.svelte',
+					language: 'svelte',
+					code: `<script lang="ts">
+  const openTodos = db.todos.liveWhere('byDone').equals(false).toArray();
+  const recentOpen = db.todos
+    .liveWhere('byDone')
+    .equals(false)
+    .offset(5)
+    .limit(10)
+    .toArray();
+  const firstDone = db.todos.liveWhere('byDone').equals(true).first();
+  const doneCount = db.todos.liveWhere('byDone').equals(true).count();
+</script>
+
+<p>{doneCount.current} done, updated at {new Date(doneCount.lastUpdatedAt).toLocaleTimeString()}</p>
+
+{#each openTodos.current as todo (todo.id)}
+  <p>{todo.text}</p>
+{/each}`
+				}
+			},
+			{
+				heading: 'Builder API',
+				apiTable: [
+					{
+						name: 'equals(value)',
+						type: 'ILiveQueryBuilder<T>',
+						description: 'Match a single index value'
+					},
+					{
+						name: 'between(lower, upper, lowerOpen?, upperOpen?)',
+						type: 'ILiveQueryBuilder<T>',
+						description: 'Match values within an index range'
+					},
+					{
+						name: 'above(value)',
+						type: 'ILiveQueryBuilder<T>',
+						description: 'Match values greater than the given value'
+					},
+					{
+						name: 'aboveOrEqual(value)',
+						type: 'ILiveQueryBuilder<T>',
+						description: 'Match values greater than or equal to the given value'
+					},
+					{
+						name: 'below(value)',
+						type: 'ILiveQueryBuilder<T>',
+						description: 'Match values less than the given value'
+					},
+					{
+						name: 'belowOrEqual(value)',
+						type: 'ILiveQueryBuilder<T>',
+						description: 'Match values less than or equal to the given value'
+					},
+					{
+						name: 'limit(n)',
+						type: 'ILiveQueryBuilder<T>',
+						description: 'Limit records returned by toArray(). Throws RangeError for invalid values'
+					},
+					{
+						name: 'offset(n)',
+						type: 'ILiveQueryBuilder<T>',
+						description: 'Skip n matching records. Throws RangeError for invalid values'
+					},
+					{
+						name: 'toArray()',
+						type: 'ILiveQuery<T[]>',
+						description: 'Live array of matching records, initial value []'
+					},
+					{
+						name: 'first()',
+						type: 'ILiveQuery<T | undefined>',
+						description: 'Live first matching record after offset, initial value undefined'
+					},
+					{
+						name: 'count()',
+						type: 'ILiveQuery<number>',
+						description: 'Live count of all matching records, initial value 0'
+					}
+				],
+				note: 'count() ignores limit and offset, and first() ignores limit, matching the core query builder.'
+			},
+			{
+				heading: 'lastUpdatedAt',
+				text: 'Every ILiveQuery exposes lastUpdatedAt, a timestamp in milliseconds set to Date.now() on each successful query. It starts at 0 before the first success and stays 0 on SSR. Errors and destroy() do not update it. Call destroy() when you no longer need a live query to unsubscribe from change notifications.'
 			}
 		]
 	},
@@ -835,7 +1183,13 @@ const totalAdults = await db.users.where('byAge').between(18, 64).count();`
 					{
 						name: 'StoreConfig',
 						type: 'object',
-						description: 'keyPath, autoIncrement, indexes for a store'
+						description: 'keyPath, autoIncrement, indexes, and hooks for a store'
+					},
+					{
+						name: 'StoreHooks<T>',
+						type: 'interface',
+						description:
+							'Synchronous beforeAdd, afterAdd, beforePut, afterPut, beforeDelete, afterDelete callbacks'
 					},
 					{
 						name: 'IndexConfig',
@@ -845,7 +1199,8 @@ const totalAdults = await db.users.where('byAge').between(18, 64).count();`
 					{
 						name: 'DatabaseConfig<T>',
 						type: 'object',
-						description: 'Full config object passed to createDB'
+						description:
+							'Full config object passed to createDB and createReactiveDB, including crossTab'
 					}
 				]
 			},
@@ -855,22 +1210,47 @@ const totalAdults = await db.users.where('byAge').between(18, 64).count();`
 					{
 						name: 'IStore<T>',
 						type: 'interface',
-						description: 'The store interface with all CRUD methods'
+						description: 'The store interface with CRUD, bulk, and query methods'
+					},
+					{
+						name: 'IQueryBuilder<T>',
+						type: 'interface',
+						description: 'Chainable index filters plus limit, offset, toArray, first, count'
 					},
 					{
 						name: 'Database<T>',
 						type: 'type',
-						description: 'Mapped type — stores + getRawDB + close'
+						description: 'Stores plus getRawDB, close, transaction, export, import'
+					},
+					{
+						name: 'TransactionStores<T, K>',
+						type: 'type',
+						description: 'IStore instances mapped to the store names passed to transaction()'
+					},
+					{
+						name: 'ExportedDatabase',
+						type: 'Record<string, unknown[]>',
+						description: 'Plain record arrays keyed by store name'
+					},
+					{
+						name: 'ImportOptions',
+						type: 'interface',
+						description: '{ merge?: boolean }. Default true; false clears each store first'
 					},
 					{
 						name: 'ReactiveStore<T>',
 						type: 'class',
-						description: 'Store with liveAll, liveGet, liveCount'
+						description: 'Store with liveAll, liveGet, liveCount, and liveWhere'
 					},
 					{
 						name: 'ReactiveDatabase<T>',
 						type: 'type',
-						description: 'Database with reactive stores + liveQuery'
+						description: 'Database with reactive stores, liveQuery, transaction, export, import'
+					},
+					{
+						name: 'ReactiveTransactionStores<T, K>',
+						type: 'type',
+						description: 'ReactiveStore instances passed to a reactive transaction callback'
 					}
 				]
 			},
@@ -880,7 +1260,12 @@ const totalAdults = await db.users.where('byAge').between(18, 64).count();`
 					{
 						name: 'ILiveQuery<T>',
 						type: 'interface',
-						description: 'current, loading, error, refresh(), destroy()'
+						description: 'current, loading, error, lastUpdatedAt, refresh(), destroy()'
+					},
+					{
+						name: 'ILiveQueryBuilder<T>',
+						type: 'interface',
+						description: 'Chainable index filters whose terminals return ILiveQuery'
 					},
 					{
 						name: 'ChangeEvent',
@@ -937,10 +1322,6 @@ function createUser(data: WithoutId<User>) {
 			}
 		]
 	},
-
-	// ═══════════════════════════════════════
-	//  ERROR HANDLING
-	// ═══════════════════════════════════════
 	{
 		slug: 'error-handling',
 		title: 'Error Handling',
@@ -955,7 +1336,7 @@ function createUser(data: WithoutId<User>) {
 					{
 						name: 'IDBError',
 						type: 'base',
-						description: 'Base error — any unrecognized IndexedDB error'
+						description: 'Base error. Any unrecognized IndexedDB error'
 					},
 					{
 						name: 'IDBNotFoundError',
@@ -1038,7 +1419,7 @@ try {
 	},
 
 	// ═══════════════════════════════════════
-	//  SSR SAFETY
+	//  ADVANCED
 	// ═══════════════════════════════════════
 	{
 		slug: 'ssr-safety',
@@ -1110,20 +1491,37 @@ const db3 = createReactiveDB({
 				apiTable: [
 					{ name: 'add()', type: 'IDBValidKey', description: 'Returns 0' },
 					{ name: 'put()', type: 'IDBValidKey', description: 'Returns 0' },
+					{ name: 'addMany()', type: 'IDBValidKey[]', description: 'Returns []' },
+					{ name: 'putMany()', type: 'IDBValidKey[]', description: 'Returns []' },
 					{ name: 'get()', type: 'T | undefined', description: 'Returns undefined' },
 					{ name: 'getAll()', type: 'T[]', description: 'Returns []' },
 					{ name: 'delete()', type: 'void', description: 'Returns undefined' },
+					{ name: 'deleteMany()', type: 'void', description: 'Returns undefined' },
 					{ name: 'clear()', type: 'void', description: 'Returns undefined' },
-					{ name: 'count()', type: 'number', description: 'Returns 0' }
+					{ name: 'count()', type: 'number', description: 'Returns 0' },
+					{
+						name: 'transaction()',
+						type: 'Promise<R>',
+						description: 'Runs the callback with noop stores and resolves its return value'
+					},
+					{ name: 'export()', type: 'ExportedDatabase', description: 'Returns {}' },
+					{ name: 'import()', type: 'void', description: 'Returns undefined' },
+					{
+						name: 'liveWhere()',
+						type: 'ILiveQueryBuilder<T>',
+						description:
+							'Terminals return live queries with [], undefined, or 0 as their initial value'
+					},
+					{
+						name: 'lastUpdatedAt',
+						type: 'number',
+						description: 'Returns 0 on SSR for all live queries'
+					}
 				],
-				note: 'LiveQuery instances created on the server will have loading: false, current set to their initial value, and will never re-query.'
+				note: 'LiveQuery instances created on the server have loading: false, error: null, lastUpdatedAt: 0, and their initial value, and never subscribe or re-query. With ssr: "throw", store methods throw synchronously while transaction(), export(), and import() return rejected promises.'
 			}
 		]
 	},
-
-	// ═══════════════════════════════════════
-	//  ADVANCED
-	// ═══════════════════════════════════════
 	{
 		slug: 'schema-migrations',
 		title: 'Schema & Migrations',
@@ -1212,33 +1610,137 @@ const db3 = createReactiveDB({
 		]
 	},
 	{
-		slug: 'change-notifier',
-		title: 'ChangeNotifier',
-		description: 'The pub/sub system that powers reactive updates with microtask batching.',
+		slug: 'cross-tab',
+		title: 'Cross-Tab Sync',
+		description: 'Broadcast change notifications to other same-origin tabs.',
 		category: 'Advanced',
 		order: 42,
 		sections: [
 			{
+				heading: 'Configuration',
+				text: 'Cross-tab sync is on by default when BroadcastChannel exists. Set crossTab: false to opt out.',
+				code: {
+					title: 'cross-tab.ts',
+					language: 'typescript',
+					code: `// Default: broadcasts when BroadcastChannel is available
+const db = createReactiveDB({
+  name: 'my-app',
+  version: 1,
+  stores: { todos: { keyPath: 'id', autoIncrement: true } }
+});
+
+// Opt out of cross-tab notifications
+const localOnly = createReactiveDB({
+  name: 'my-app',
+  version: 1,
+  crossTab: false,
+  stores: { todos: { keyPath: 'id', autoIncrement: true } }
+});`
+				},
+				apiTable: [
+					{
+						name: 'crossTab',
+						type: 'boolean',
+						description: 'Broadcast local store changes to other same-origin tabs',
+						required: false,
+						default: 'true when BroadcastChannel exists'
+					}
+				]
+			},
+			{
 				heading: 'How it works',
-				text: 'Every mutation (add, put, delete, clear) on a Store emits a change event through the ChangeNotifier. The notifier uses microtask batching — multiple rapid mutations in the same execution context result in a single "batch" notification, preventing unnecessary re-queries.'
+				text: 'createDB() opens a BroadcastChannel named "svelte-idb:" plus the database name. After a local mutation flushes, it posts the affected store names once per store. Other instances with the same database name receive the messages and enqueue local notifications for their own live queries. Received messages are not broadcast again, so there is no echo loop. close() and version changes close the channel.'
+			},
+			{
+				heading: 'Limits and opting out',
+				text: 'Only store names travel over the channel, not record data. Receiving tabs re-query IndexedDB to read the new values, and delivery happens in a later task than local notifications. Browsers without BroadcastChannel still run the core API normally; only cross-tab notification is skipped. Set crossTab: false when each tab should keep its own live queries isolated.'
+			}
+		]
+	},
+	{
+		slug: 'export-import',
+		title: 'Export & Import',
+		description: 'Read all stores into plain objects and restore them with merge or replace.',
+		category: 'Advanced',
+		order: 43,
+		sections: [
+			{
+				heading: 'Export',
+				text: 'export() returns an ExportedDatabase, a plain object mapping each schema store name to an array of its records.',
+				code: {
+					title: 'export.ts',
+					language: 'typescript',
+					code: `const backup = await db.export();
+// { users: [{ id: 1, name: 'Alice' }], posts: [] }
+
+const json = JSON.stringify(backup);`
+				}
+			},
+			{
+				heading: 'Import',
+				text: 'import() takes an ExportedDatabase and an optional ImportOptions object. By default merge is true, so rows are upserted with putMany(). With merge: false, each store is cleared first and then populated.',
+				code: {
+					title: 'import.ts',
+					language: 'typescript',
+					code: `await db.import(backup); // merge with existing rows
+await db.import(JSON.parse(json), { merge: false }); // replace store contents`
+				},
+				apiTable: [
+					{
+						name: 'export()',
+						type: 'Promise<ExportedDatabase>',
+						description: 'Reads each schema store sequentially into plain arrays'
+					},
+					{
+						name: 'import(data, options?)',
+						type: 'Promise<void>',
+						description: 'Writes each store using its own transaction'
+					},
+					{
+						name: 'options.merge',
+						type: 'boolean',
+						description: 'True upserts rows; false clears the store before writing',
+						required: false,
+						default: 'true'
+					}
+				]
+			},
+			{
+				heading: 'Caveats',
+				text: 'Import is not atomic across stores. Each store uses its own transaction, so a failure can leave earlier stores imported. Unknown store names and non-array payloads are ignored. Store hooks and change notifications still fire because import uses clear() and putMany(). export() reads stores one at a time, so it is not a single cross-store snapshot while writes are in flight.',
+				note: 'Both createDB() and createReactiveDB() expose export() and import(). Active live queries refresh after an import.'
+			}
+		]
+	},
+	{
+		slug: 'change-notifier',
+		title: 'ChangeNotifier',
+		description: 'The pub/sub system that powers reactive updates with microtask batching.',
+		category: 'Advanced',
+		order: 44,
+		sections: [
+			{
+				heading: 'How it works',
+				text: 'Every mutation (add, put, delete, clear) on a Store emits a change event through the ChangeNotifier. The notifier uses microtask batching. Multiple rapid mutations in the same execution context result in a single "batch" notification, preventing unnecessary re-queries.'
 			},
 			{
 				heading: 'Batching example',
-				text: 'When you perform multiple operations in a loop, the notifier batches them into a single update.',
+				text: 'Mutations started synchronously in the same turn (without awaiting between them) coalesce into a single batch notification, so subscribers re-query once.',
 				code: {
 					title: 'batching.ts',
 					language: 'typescript',
-					code: `// These 100 adds result in only ONE re-query
+					code: `// Unawaited adds started in one synchronous loop batch into one re-query
 for (let i = 0; i < 100; i++) {
-  await db.items.add({ name: \`Item \${i}\` });
+  void db.items.add({ name: \`Item \${i}\` });
 }
-// The UI updates once after all 100 items are added`
+// Sequential awaited adds do NOT batch: the microtask flush runs between
+// IndexedDB tasks, so each awaited add triggers its own re-query.`
 				},
-				note: 'The batching uses queueMicrotask(), so the flush happens after all synchronous code in the current microtask completes.'
+				note: 'The batching uses queueMicrotask(), so the flush happens after all synchronous code in the current microtask completes. Use addMany() for a guaranteed single-transaction, single-notification batch.'
 			},
 			{
 				heading: 'Architecture',
-				text: 'The ChangeNotifier is a map of store names to subscriber sets. When a store mutation occurs, the store name is added to a pending set. On the next microtask, all pending stores are flushed and their subscribers notified with a "batch" event.'
+				text: 'The ChangeNotifier is a map of store names to subscriber sets. When a store mutation occurs, the store name is added to a pending set. On the next microtask, all pending stores are flushed and their subscribers notified with a "batch" event. When crossTab is enabled, locally originated store names are also posted to the BroadcastChannel.'
 			}
 		]
 	},
@@ -1247,7 +1749,7 @@ for (let i = 0; i < 100; i++) {
 		title: 'Debug Mode',
 		description: 'Enable console logging to trace all IndexedDB operations.',
 		category: 'Advanced',
-		order: 43,
+		order: 45,
 		sections: [
 			{
 				heading: 'Enable debug mode',
@@ -1289,89 +1791,206 @@ await db.users.add({ name: 'Alice' });
 		]
 	},
 	{
-		slug: 'coming-soon',
-		title: 'Coming Soon',
-		description: 'Exciting new features and improvements still in active development.',
-		category: 'Roadmap',
-		order: 100,
+		slug: 'compatibility',
+		title: 'Compatibility',
+		description: 'Package requirements, browser APIs, and the environments exercised in CI.',
+		category: 'Advanced',
+		order: 46,
 		sections: [
 			{
-				heading: 'v2 Features in Development',
-				text: "We're actively working on the following features to make svelte-idb even more powerful and developer-friendly. Check back soon for updates!",
-				note: 'This roadmap is subject to change based on community feedback and priorities.'
-			},
-			{
-				heading: 'Transaction Support',
-				text: 'Multi-store transactions with automatic rollback on errors for maintaining data consistency.',
-				code: {
-					title: 'transactions.ts',
-					language: 'typescript',
-					code: `// Coming soon
-await db.transaction('readwrite', ['users', 'posts'], async (tx) => {
-  const user = await tx.users.get(1);
-  await tx.posts.add({ userId: 1, title: 'New Post' });
-});`
-				}
-			},
-			{
-				heading: 'Advanced Indexing',
-				text: 'Multi-key indexes, compound keys, and index optimization tools to improve query performance on large datasets.',
+				heading: 'Package requirements',
+				text: 'Svelte ^5.0.0 is the only peer dependency in package.json. The reactive entry point uses Svelte 5 runes, so it requires runes mode. The core entry point does not import Svelte.',
 				apiTable: [
 					{
-						name: 'Multi-key indexes',
-						type: 'Feature',
-						description: 'Index multiple properties simultaneously for complex queries'
+						name: 'svelte',
+						type: '^5.0.0',
+						description: 'Peer dependency required by package.json'
 					},
 					{
-						name: 'Compound keys',
-						type: 'Feature',
-						description: 'Combine multiple fields into a single sortable key'
+						name: 'IndexedDB',
+						type: 'browser API',
+						description: 'Required for real database operations in the browser'
 					},
 					{
-						name: 'Index hints',
-						type: 'Feature',
-						description: 'Manually optimize query execution paths'
+						name: 'BroadcastChannel',
+						type: 'browser API',
+						description: 'Required only for cross-tab notifications; core works without it'
 					}
 				]
 			},
 			{
-				heading: 'Time-Travel Debugging',
-				text: 'Step through database state changes with automatic snapshots and a visual timeline of mutations.',
-				note: 'Perfect for development and testing workflows to understand how your data evolved.'
+				heading: 'Browsers and SSR',
+				text: 'Any browser with IndexedDB can run the core and reactive APIs. Cross-tab sync additionally needs BroadcastChannel; when it is missing, createDB() skips the channel and the rest of the API still works. In Node or any environment without globalThis.indexedDB, createDB() and createReactiveDB() return SSR-safe no-op implementations.'
 			},
 			{
-				heading: 'Full-Text Search',
-				text: 'Native full-text search capabilities with ranking and highlighting for text-heavy applications.',
+				heading: 'What CI tests',
+				text: 'The GitHub Actions workflow runs on ubuntu-latest with Node 24. It installs Chromium with Playwright and runs check, package, test:browser, and test:ssr. test:browser exercises real IndexedDB in Chromium, and test:ssr runs in Node without an indexedDB global. Safari, Firefox, and older browser versions are not in the CI matrix.',
+				note: 'To check your own target environment, run bun run test:browser and bun run test:ssr there.'
+			}
+		]
+	},
+	{
+		slug: 'benchmarks',
+		title: 'Benchmarks',
+		description: 'Measured IndexedDB timings for svelte-idb, Dexie, and raw IndexedDB.',
+		category: 'Advanced',
+		order: 47,
+		sections: [
+			{
+				heading: 'Methodology',
+				text: 'The suite in tests/browser/benchmark.test.ts runs in Chromium via Playwright. Every scenario and library pair uses a fresh database with one "items" store and a "byStatus" secondary index. Timings use performance.now(). The tests assert correctness only, with no timing thresholds. They compare svelte-idb, Dexie 4.4.7, and raw IndexedDB.',
+				note: 'Machine, browser version, and date: run bench with bun run bench on your own machine to get current numbers for your environment.'
+			},
+			{
+				heading: 'Recorded run',
+				text: 'These values are copied verbatim from one recorded run of bun run bench -- --reporter=verbose --silent=false:',
 				code: {
-					title: 'search.ts',
+					title: 'One recorded benchmark run',
+					language: 'text',
+					code: `| Scenario | svelte-idb | Dexie | raw IndexedDB |
+| --- | --- | --- | --- |
+| insert-one (avg of 50) | 0.386 ms/op | 0.758 ms/op | 0.284 ms/op |
+| insert-many (1000 rows) | 68.80 ms | 82.00 ms | 83.30 ms |
+| read-all (1000 rows) | 14.80 ms | 14.20 ms | 14.50 ms |
+| indexed-read (where equals on secondary index, 1000 rows / 500 matches) | 18.00 ms | 14.70 ms | 32.00 ms |`
+				}
+			},
+			{
+				heading: 'Caveats',
+				text: 'Three consecutive runs showed noticeable browser and IndexedDB timing variance. For example, insert-many for svelte-idb measured 73.60 / 80.90 / 68.80 ms, and raw read-all measured 14.30 / 26.50 / 14.50 ms. Treat these numbers as informational single-run measurements, not controlled performance claims. The live-update path (liveAll and liveWhere) is excluded because Dexie has no direct equivalent without its liveQuery adapter.'
+			}
+		]
+	},
+	{
+		slug: 'migrating-from-dexie',
+		title: 'Migrating from Dexie',
+		description: 'API mapping from Dexie to svelte-idb, plus the remaining gaps.',
+		category: 'Advanced',
+		order: 48,
+		sections: [
+			{
+				heading: 'Schema mapping',
+				text: 'Dexie encodes a schema in a string DSL. svelte-idb uses an explicit object with named indexes.',
+				code: {
+					title: 'schema.ts',
 					language: 'typescript',
-					code: `// Coming soon
-const results = await db.articles.search('sveltekit database', {
-  fields: ['title', 'content'],
-  limit: 20,
-  highlight: true
+					code: `// Dexie
+const dexie = new Dexie('app');
+dexie.version(1).stores({ todos: '++id, done, createdAt' });
+
+// svelte-idb
+import { createReactiveDB } from 'svelte-idb/svelte';
+
+const db = createReactiveDB({
+  name: 'app',
+  version: 1,
+  stores: {
+    todos: {
+      keyPath: 'id',
+      autoIncrement: true,
+      indexes: {
+        byDone: { keyPath: 'done' },
+        byCreatedAt: { keyPath: 'createdAt' }
+      }
+    }
+  }
 });`
 				}
 			},
 			{
-				heading: 'Export/Import',
-				text: 'Easy data export to JSON or CSV formats, and import from external sources with validation.',
+				heading: 'API mapping',
+				apiTable: [
+					{
+						name: 'table.add(value)',
+						type: 'store.add(value)',
+						description: 'Returns the generated key'
+					},
+					{
+						name: 'table.put(value)',
+						type: 'store.put(value)',
+						description: 'Insert or replace'
+					},
+					{
+						name: 'table.get(key)',
+						type: 'store.get(key)',
+						description: 'Read by primary key'
+					},
+					{
+						name: 'table.toArray()',
+						type: 'store.getAll()',
+						description: 'Read all records'
+					},
+					{
+						name: 'table.delete(key)',
+						type: 'store.delete(key)',
+						description: 'Delete by primary key'
+					},
+					{
+						name: 'table.clear()',
+						type: 'store.clear()',
+						description: 'Remove all records'
+					},
+					{
+						name: 'table.count()',
+						type: 'store.count()',
+						description: 'Count all records'
+					},
+					{
+						name: 'table.bulkAdd(values)',
+						type: 'store.addMany(values)',
+						description: 'One atomic transaction, returns keys in input order'
+					},
+					{
+						name: 'table.bulkPut(values)',
+						type: 'store.putMany(values)',
+						description: 'One atomic transaction, returns keys in input order'
+					},
+					{
+						name: 'table.bulkDelete(keys)',
+						type: 'store.deleteMany(keys)',
+						description: 'One atomic transaction'
+					},
+					{
+						name: 'table.where(idx).equals(v).toArray()',
+						type: 'store.where(byIdx).equals(v).toArray()',
+						description: 'Chainable index builder with equals, range operators, limit, and offset'
+					},
+					{
+						name: 'liveQuery(() => table.toArray())',
+						type: 'store.liveAll() / liveGet(key) / liveCount() / liveWhere(byIdx)',
+						description:
+							'Returns ILiveQuery with current, loading, error, lastUpdatedAt, refresh(), destroy()'
+					},
+					{
+						name: 'db.transaction("rw", tables, fn)',
+						type: 'db.transaction("readwrite", stores, callback)',
+						description: 'Explicit store list, rollback on throw or request error'
+					},
+					{
+						name: 'table.hook("creating" / "updating" / "deleting", fn)',
+						type: 'StoreConfig.hooks',
+						description:
+							'beforeAdd, afterAdd, beforePut, afterPut, beforeDelete, afterDelete (synchronous only)'
+					}
+				]
+			},
+			{
+				heading: 'Indexed and live queries',
+				text: 'Chainable where() queries now exist on both core and reactive stores, and reactive indexed queries are available through liveWhere().',
 				code: {
-					title: 'export-import.ts',
+					title: 'queries.ts',
 					language: 'typescript',
-					code: `// Coming soon
-// Export
-const json = await db.export();
-const csv = await db.users.exportAsCSV(['id', 'name', 'email']);
+					code: `// One-shot indexed read
+const adults = await db.users.where('byAge').aboveOrEqual(18).toArray();
 
-// Import
-await db.import(jsonData, { merge: true });`
+// Reactive indexed read
+const liveAdults = db.users.liveWhere('byAge').aboveOrEqual(18).toArray();`
 				}
 			},
 			{
-				heading: 'Analytics Dashboard',
-				text: 'Built-in tools to visualize database performance metrics, storage usage, and query statistics.',
-				note: "Enable insights into your application's data access patterns and optimization opportunities."
+				heading: 'Honest gaps',
+				text: 'svelte-idb does not have orderBy, filter, anyOf, or, distinct, or compound collection pipelines. Hooks are synchronous and per-store, with no async middleware or global hooks. transaction() requires an explicit list of store names and does not detect dependencies automatically. export() reads stores sequentially without a single cross-store snapshot, and import() is not atomic across stores. There is no entity or class mapping, no Dexie Cloud sync, auth, or collaboration; the optional svelte-idb-sync package is in planning.',
+				note: 'For a SvelteKit app using local storage, CRUD, indexed reads, transactions, and live queries, svelte-idb is a direct fit. Apps built around Dexie Cloud or complex collection pipelines should stay on Dexie.'
 			}
 		]
 	}
