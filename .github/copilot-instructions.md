@@ -26,7 +26,7 @@ The project follows a tiered architecture to ensure framework-agnostic core logi
 - **File Naming**:
   - Pure TS logic: `.ts` (No Svelte imports/runes)
   - Svelte Runes logic: `.svelte.ts` (Required for `$state` in classes)
-  - Showcase/Examples: `src/routes/`
+  - Showcase/Examples: `apps/docs/src/routes/`
 
 ## 🚀 Core Implementation Roadmap
 

@@ -1,7 +1,7 @@
 {
 	"$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
 	"entry": ["src/lib/index.ts", "src/lib/svelte/index.ts"],
-	"ignorePatterns": ["src/routes/ui/**"],
+	"ignorePatterns": ["apps/docs/src/routes/ui/**"],
 	"duplicates": {
 		"mode": "mild",
 		"minTokens": 80,

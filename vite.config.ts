@@ -1,5 +1,6 @@
-import tailwindcss from '@tailwindcss/vite';
-import { sveltekit } from '@sveltejs/kit/vite';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig } from 'vite';
 
-export default defineConfig({ plugins: [tailwindcss(), sveltekit()] });
+// Root is the library package only (docs site lives in apps/docs).
+// This config exists so Vitest browser tests can compile .svelte.ts runes modules.
+export default defineConfig({ plugins: [svelte()] });

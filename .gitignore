@@ -28,3 +28,5 @@ vite.config.ts.timestamp-*
 .fallow/
 .nonstop/
 .superpowers/
+
+.svelte-kit/
