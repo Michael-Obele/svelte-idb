@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.8](https://github.com/Michael-Obele/svelte-idb/compare/svelte-idb-v0.1.7...svelte-idb-v0.1.8) (2026-12-27)
+
+
+### Features
+
+* complete query pipeline and Dexie gaps ([f374d33](https://github.com/Michael-Obele/svelte-idb/commit/f374d33643620761ab328b98ce9a4cbcdafe959b))
+
 ## [0.1.7](https://github.com/Michael-Obele/svelte-idb/compare/svelte-idb-v0.1.6...svelte-idb-v0.1.7) (2026-12-27)
 
 
